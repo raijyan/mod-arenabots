@@ -74,6 +74,26 @@ void Perception::Refresh(Map* map, Roster const& /*roster*/)
                         track.ccdRemainingMs = std::max(track.ccdRemainingMs, uint32(effect->GetBase()->GetDuration()));
         }
 
+        // Gap-closer readiness (A18, perfect info — gate 6 degrades): a
+        // warrior with Charge armed (off cd, out of combat) or Intercept
+        // armed (off cd, 10 rage banked) collapses distance-time inside his
+        // 8-25y window. Rank lists inline until the CooldownLedger
+        // generalises this across classes (Feral Charge, Shadowstep, …).
+        if (player->getClass() == CLASS_WARRIOR)
+        {
+            auto anyRankArmed = [player](std::initializer_list<uint32> ranks)
+            {
+                for (uint32 id : ranks)
+                    if (player->HasSpell(id) && !player->HasSpellCooldown(id))
+                        return true;
+                return false;
+            };
+            bool const chargeArmed = !player->IsInCombat() && anyRankArmed({ 100, 6178, 11578 });
+            bool const interceptArmed = player->GetPower(POWER_RAGE) >= 100
+                && anyRankArmed({ 20252, 20616, 20617, 25272, 25275 });
+            track.closerReady = chargeArmed || interceptArmed;
+        }
+
         auto hist = _history.find(track.guid);
         if (hist != _history.end() && nowMs > hist->second.timeMs)
         {

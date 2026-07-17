@@ -147,6 +147,19 @@ constexpr float ONWARD_WEIGHT = 1.0f;
 // exemption logic.
 constexpr float SIGHT_WEIGHT = 0.3f;   // score-seconds per enemy-second of open sightline
 
+// FINDING A18 — the charge window enters her world model (log evidence:
+// every post-scream split died to a landed closer, Peflydis 26y→3y in
+// 0.7s while her arithmetic priced him ~3s away). A closer-ready enemy
+// within reach of a point WITH Line of Sight to it is FLIGHT time away,
+// not run time: destinations inside someone's window eat a collapsed
+// min-time and a fat crowding hinge, and transit/arc samples inside a
+// window-with-LoS are CUTS, not just sightings. Reach = the true 8-25y
+// window plus a step of closing margin; the sub-8y side needs no term (he
+// simply walks). Her counter-play falls out of the pricing: break LoS, or
+// hold beyond 27y, or stand where the stone eats the flight path.
+constexpr float CLOSER_REACH = 27.0f;
+constexpr float CLOSER_FLIGHT_SEC = 0.75f;
+
 // Gentle forward pull on the standing rotation direction: near-parity ties
 // along the ring otherwise read as "wiggle at the corner" instead of
 // banking more distance while a lone chaser wraps.
@@ -511,8 +524,22 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
                         float const ccdSec = float(enemy.ccdRemainingMs) / float(IN_MILLISECONDS);
                         if (!cutHere && enemyTravelTo(enemy, pillar, sx, sy) + ccdSec < herTime - ARC_CUT_LEAD_SEC)
                             cutHere = true;
-                        if (enemy.guid != nearest->guid && ccdSec <= herTime && truth.RayLoS(sample, enemy.pos))
-                            ++seen;
+
+                        // A18: a sample inside an armed closer's window that
+                        // he can SEE is a cut — no anchor exemption here,
+                        // flight reach is avoidable exposure by definition.
+                        bool const inWindow = enemy.closerReady
+                            && sample.GetExactDist2d(&enemy.pos) <= CLOSER_REACH
+                            && ccdSec + CLOSER_FLIGHT_SEC < herTime - ARC_CUT_LEAD_SEC;
+                        bool const wantSight = enemy.guid != nearest->guid && ccdSec <= herTime;
+                        if ((inWindow && !cutHere) || wantSight)
+                        {
+                            bool const sees = truth.RayLoS(sample, enemy.pos);
+                            if (inWindow && sees)
+                                cutHere = true;
+                            if (wantSight && sees)
+                                ++seen;
+                        }
                     }
                     if (cutHere)
                         travel += stepSec * EXPOSURE_WEIGHT;
@@ -550,12 +577,24 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
                         float const ccdSec = float(enemy.ccdRemainingMs) / float(IN_MILLISECONDS);
                         float const dx2 = sx - enemy.pos.GetPositionX();
                         float const dy2 = sy - enemy.pos.GetPositionY();
+                        float const enemyDist = std::sqrt(dx2 * dx2 + dy2 * dy2);
                         if (!cutHere
-                            && std::sqrt(dx2 * dx2 + dy2 * dy2) / std::max(enemy.runSpeed, 0.1f) + ccdSec
+                            && enemyDist / std::max(enemy.runSpeed, 0.1f) + ccdSec
                                 < herTime + EXPOSURE_MARGIN_SEC)
                             cutHere = true;
-                        if (enemy.guid != nearest->guid && ccdSec <= herTime && truth.RayLoS(sample, enemy.pos))
-                            seenSeconds += stepSec;
+
+                        // A18: window + LoS = the closer cuts this sample.
+                        bool const inWindow = enemy.closerReady && enemyDist <= CLOSER_REACH
+                            && ccdSec + CLOSER_FLIGHT_SEC < herTime + EXPOSURE_MARGIN_SEC;
+                        bool const wantSight = enemy.guid != nearest->guid && ccdSec <= herTime;
+                        if ((inWindow && !cutHere) || wantSight)
+                        {
+                            bool const sees = truth.RayLoS(sample, enemy.pos);
+                            if (inWindow && sees)
+                                cutHere = true;
+                            if (wantSight && sees)
+                                seenSeconds += stepSec;
+                        }
                     }
                     if (cutHere)
                         exposedSeconds += stepSec;
@@ -570,8 +609,14 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
                 if (!enemy.alive)
                     continue;
 
+                float const ccdSec = float(enemy.ccdRemainingMs) / float(IN_MILLISECONDS);
                 float enemyTime = enemyTravelTo(enemy, pillar, hide.GetPositionX(), hide.GetPositionY())
-                    + float(enemy.ccdRemainingMs) / float(IN_MILLISECONDS);      // release, THEN travel
+                    + ccdSec;                                                    // release, THEN travel
+
+                // A18: armed closer + candidate in his window + LoS = flight.
+                if (enemy.closerReady && enemy.pos.GetExactDist2d(&hide) <= CLOSER_REACH
+                    && truth.RayLoS(hide, enemy.pos))
+                    enemyTime = std::min(enemyTime, CLOSER_FLIGHT_SEC + ccdSec);
 
                 // A chaser on this pillar's ring must WRAP to the candidate
                 // like she does — straight-line time through the stone

@@ -32,7 +32,16 @@ public:
 private:
     // Last cast result per bot (+1 so "never cast" differs from result 0) —
     // the executor logs result transitions, not per-tick retries.
-    std::unordered_map<ObjectGuid, uint32> _lastResult;
+    // Failure-transition memory per bot: {spellId, result+1}. Successes are
+    // always logged (they are rare and they are the story — the per-bot
+    // result filter silently swallowed every landed Charge and repeat
+    // scream in fight-3-1784302767).
+    struct LastCast
+    {
+        uint32 spellId = 0;
+        uint32 result = 0;
+    };
+    std::unordered_map<ObjectGuid, LastCast> _lastResult;
 };
 
 } // namespace Arenabots

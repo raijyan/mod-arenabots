@@ -39,13 +39,14 @@ void CastExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
 
     SpellCastResult const result = bot->CastSpell(target, order.cast.spellId, false);
 
-    // Log result TRANSITIONS, not the per-tick retry stream (a GCD-blocked
-    // retry every 50ms is noise; the first failure and the eventual success
-    // are the story).
-    uint32& last = _lastResult[bot->GetGUID()];
-    if (last != uint32(result) + 1)
+    // Successes ALWAYS log; failures log on transition (per spell), so the
+    // 50ms retry stream stays quiet but no landed cast ever goes missing.
+    LastCast& last = _lastResult[bot->GetGUID()];
+    bool const success = result == SPELL_CAST_OK;
+    if (success || last.spellId != order.cast.spellId || last.result != uint32(result) + 1)
     {
-        last = uint32(result) + 1;
+        last.spellId = order.cast.spellId;
+        last.result = success ? 0 : uint32(result) + 1;
         std::string const line = Acore::StringFormat("CAST bot={} spell={} result={}",
             bot->GetName(), order.cast.spellId, uint32(result));
         LOG_INFO("arenabots", "{}", line);
