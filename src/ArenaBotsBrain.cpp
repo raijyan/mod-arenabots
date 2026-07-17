@@ -16,11 +16,6 @@
 #include <algorithm>
 #include <cmath>
 
-namespace
-{
-    constexpr float TWO_PI = 6.2831853f;
-}
-
 namespace Arenabots
 {
 
@@ -59,14 +54,21 @@ void ArenaBrain::Think()
         if (!order.orbiting)
             continue;
 
-        order.orbitAngle += order.orbitStep;
-        if (order.orbitAngle > TWO_PI)
-            order.orbitAngle -= TWO_PI;
+        Player* bot = ObjectAccessor::FindPlayer(guid);
+        if (!bot || !bot->IsInWorld())
+            continue;
+
+        float cx = order.orbitCentre.GetPositionX();
+        float cy = order.orbitCentre.GetPositionY();
+        float ang = bot->GetExactDist2d(cx, cy) < 0.5f
+            ? bot->GetOrientation()
+            : std::atan2(bot->GetPositionY() - cy, bot->GetPositionX() - cx);
+        float leadRad = std::clamp(order.orbitLead / order.orbitRadius, 0.3f, 1.6f);
 
         order.hasMove = true;
         order.moveTo.Relocate(
-            order.orbitCentre.GetPositionX() + order.orbitRadius * std::cos(order.orbitAngle),
-            order.orbitCentre.GetPositionY() + order.orbitRadius * std::sin(order.orbitAngle),
+            cx + order.orbitRadius * std::cos(ang + leadRad),
+            cy + order.orbitRadius * std::sin(ang + leadRad),
             order.orbitCentre.GetPositionZ());
     }
 }
@@ -82,21 +84,53 @@ void ArenaBrain::IssueOrders()
         if (!bot || !bot->IsInWorld() || !bot->IsAlive())
             continue;
 
+        MotionMaster* mm = bot->GetMotionMaster();
+
+        // Read-back: is our last physical order still standing? (design §3
+        // amended by finding A1: verified every tick, reasserted on
+        // deviation — an unconditional per-tick re-send restarts the client
+        // spline every tick and renders as stutter.)
+        bool legRunning = false;
+        bool legOurs = false;
+        if (order.everIssued && mm->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE)
+        {
+            legRunning = true;
+            float dx, dy, dz;
+            if (mm->GetDestination(dx, dy, dz))
+                legOurs = order.lastIssued.GetExactDist2d(dx, dy) < 0.5f;
+        }
+
+        float const refreshDist = std::max(2.0f, order.orbitLead * 0.4f);
+        bool const nearLegEnd =
+            bot->GetExactDist2d(order.lastIssued.GetPositionX(), order.lastIssued.GetPositionY()) <= refreshDist;
+
+        // Order standing and the leg not nearly consumed: nothing to send.
+        if (order.everIssued && legRunning && legOurs && !nearLegEnd)
+            continue;
+
+        // A leg that vanished or was overwritten away from its endpoint is an
+        // authority violation — exactly what the orbit test exists to catch.
+        if (order.everIssued && !(legRunning && legOurs) && !nearLegEnd)
+        {
+            ++order.reasserts;
+            LOG_INFO("arenabots", "A:REASSERT bot={} mmtop={} legRunning={} legOurs={} reasserts={}",
+                bot->GetName(), uint32(mm->GetCurrentMovementGeneratorType()), legRunning, legOurs,
+                order.reasserts);
+        }
+
         float x = order.moveTo.GetPositionX();
         float y = order.moveTo.GetPositionY();
         float z = bot->GetMapHeight(x, y, order.moveTo.GetPositionZ() + 2.0f);
         if (z <= INVALID_HEIGHT)
             z = order.moveTo.GetPositionZ();
 
-        // Re-issued every tick, unconditionally (design §3): if anything
-        // else stomps the generator, the next tick reasserts it and the
-        // read-back log shows the fight.
-        bot->GetMotionMaster()->MovePoint(ARENABRAIN_MOVE_ORDER_ID, x, y, z);
+        mm->MovePoint(ARENABRAIN_MOVE_ORDER_ID, x, y, z);
+        order.lastIssued.Relocate(x, y, z);
+        order.everIssued = true;
         ++order.ordersIssued;
 
         LOG_DEBUG("arenabots", "A:MOVE-OK bot={} -> ({:.1f}, {:.1f}, {:.1f}) mmtop={} orders={}",
-            bot->GetName(), x, y, z,
-            uint32(bot->GetMotionMaster()->GetCurrentMovementGeneratorType()), order.ordersIssued);
+            bot->GetName(), x, y, z, uint32(mm->GetCurrentMovementGeneratorType()), order.ordersIssued);
     }
 }
 
@@ -144,7 +178,7 @@ bool ArenaBrain::Disable(ObjectGuid guid, ChatHandler* handler)
     return true;
 }
 
-void ArenaBrain::StartOrbit(float radius, uint32 periodMs, ChatHandler* handler)
+void ArenaBrain::StartOrbit(float radius, float leadYards, ChatHandler* handler)
 {
     if (_roster.empty())
     {
@@ -162,12 +196,13 @@ void ArenaBrain::StartOrbit(float radius, uint32 periodMs, ChatHandler* handler)
         order.orbiting = true;
         order.orbitCentre.Relocate(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
         order.orbitRadius = radius;
-        order.orbitStep = TWO_PI * float(_tickMs) / float(periodMs);
-        order.orbitAngle = 0.0f;
+        order.orbitLead = leadYards;
+        order.everIssued = false;
         order.ordersIssued = 0;
+        order.reasserts = 0;
 
-        LOG_INFO("arenabots", "brain: orbit-start {} radius={:.1f} period={}ms step={:.4f}rad/tick centre=({:.1f}, {:.1f}, {:.1f})",
-            bot->GetName(), radius, periodMs, order.orbitStep,
+        LOG_INFO("arenabots", "brain: orbit-start {} radius={:.1f} lead={:.1f}y centre=({:.1f}, {:.1f}, {:.1f})",
+            bot->GetName(), radius, leadYards,
             order.orbitCentre.GetPositionX(), order.orbitCentre.GetPositionY(), order.orbitCentre.GetPositionZ());
         LogReadBack(bot, order, "orbit-start", handler);
     }
@@ -182,14 +217,17 @@ void ArenaBrain::StopOrbit(ChatHandler* handler)
 
         order.orbiting = false;
         order.hasMove = false;
+        order.everIssued = false;
 
         if (Player* bot = ObjectAccessor::FindPlayer(guid))
         {
             bot->GetMotionMaster()->Clear();
             bot->GetMotionMaster()->MoveIdle();
-            LOG_INFO("arenabots", "brain: orbit-stop {} after {} orders", bot->GetName(), order.ordersIssued);
+            LOG_INFO("arenabots", "brain: orbit-stop {} after {} orders, {} reasserts",
+                bot->GetName(), order.ordersIssued, order.reasserts);
             if (handler)
-                handler->PSendSysMessage("ArenaBrain: stopped {} ({} orders issued).", bot->GetName(), order.ordersIssued);
+                handler->PSendSysMessage("ArenaBrain: stopped {} ({} orders, {} reasserts).",
+                    bot->GetName(), order.ordersIssued, order.reasserts);
         }
     }
 }
@@ -218,14 +256,14 @@ void ArenaBrain::LogReadBack(Player* bot, BotOrder const& order, char const* con
 {
     MotionMaster* mm = bot->GetMotionMaster();
     std::string line = Acore::StringFormat(
-        "READBACK[{}] bot={} guid={} map={} pos=({:.1f}, {:.1f}, {:.1f}) tick={}ms mmtop={} slots(idle/active/controlled)={}/{}/{} orbiting={} orders={}",
+        "READBACK[{}] bot={} guid={} map={} pos=({:.1f}, {:.1f}, {:.1f}) tick={}ms mmtop={} slots(idle/active/controlled)={}/{}/{} orbiting={} orders={} reasserts={}",
         context, bot->GetName(), bot->GetGUID().ToString(), bot->GetMapId(),
         bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), _tickMs,
         uint32(mm->GetCurrentMovementGeneratorType()),
         uint32(mm->GetMotionSlotType(MOTION_SLOT_IDLE)),
         uint32(mm->GetMotionSlotType(MOTION_SLOT_ACTIVE)),
         uint32(mm->GetMotionSlotType(MOTION_SLOT_CONTROLLED)),
-        order.orbiting, order.ordersIssued);
+        order.orbiting, order.ordersIssued, order.reasserts);
 
     LOG_INFO("arenabots", "{}", line);
     if (handler)

@@ -71,6 +71,18 @@ underneath, an authority problem.
   are idempotent coordinates + cast orders, re-issued every tick,
   unconditionally. Never issue deltas/velocities; never issue once-and-wait.
 
+  > **Amendment — finding A1 (2026-07-17, first live orbit):** "re-issued
+  > every tick, unconditionally" becomes **verified every tick, reasserted on
+  > deviation**. An unconditional per-tick `MovePoint` restarts the client
+  > movement spline every tick and renders as a constant stutter-step. The
+  > brain instead reads back the standing physical order each tick (generator
+  > type + destination) and re-sends only when the order changed, the leg is
+  > nearly consumed, or the read-back deviates. Deviations are counted and
+  > logged (`A:REASSERT`), turning the movement-authority invariant into a
+  > measured number (§6.3) instead of a silent failure mode. The logical
+  > contract is unchanged: the brain is the sole mover and its order stands
+  > every tick.
+
 ## 4. The four subsystems (all behind the one brain loop)
 
 ### 4a. Movement — SAMPLE, DON'T SOLVE

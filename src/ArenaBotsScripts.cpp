@@ -93,14 +93,15 @@ public:
 
     // Authority test (design §5 gate 1): all controlled bots orbit their
     // current position. Attack one and watch — a clean circle proves the
-    // brain is the sole mover; stutter, parks, or snap-backs are an
-    // arbitration bug that MUST be fixed before any geometry work.
-    static bool HandleOrbitCommand(ChatHandler* handler, Optional<float> radius, Optional<uint32> periodSecs)
+    // brain is the sole mover; parks or snap-backs (counted as reasserts)
+    // are an arbitration bug that MUST be fixed before any geometry work.
+    // lead = how far ahead along the ring the carrot sits, in yards.
+    static bool HandleOrbitCommand(ChatHandler* handler, Optional<float> radius, Optional<float> leadYards)
     {
         float r = std::clamp(radius.value_or(10.0f), 2.0f, 40.0f);
-        uint32 periodMs = std::clamp(periodSecs.value_or(12u), 4u, 120u) * IN_MILLISECONDS;
+        float lead = std::clamp(leadYards.value_or(8.0f), 3.0f, 15.0f);
 
-        sArenaBrain->StartOrbit(r, periodMs, handler);
+        sArenaBrain->StartOrbit(r, lead, handler);
         return true;
     }
 

@@ -30,12 +30,20 @@ bug, and no geometry work is permitted until the circle is clean.
 
 ```
 .arenabots enable            # target a bot (or .arenabots enable <name>)
-.arenabots orbit 10 12       # all controlled bots orbit: radius 10yd, period 12s
+.arenabots orbit 10 8        # all controlled bots orbit: radius 10yd, carrot lead 8yd
                              # now attack the bot and watch the circle
 .arenabots status            # runtime read-back header (what is ACTUALLY running)
 .arenabots stop              # halt orbits, release movement
 .arenabots disable           # release the bot back to its own devices
 ```
+
+**Finding A1** (first live run): an unconditional per-tick `MovePoint` restarts
+the client movement spline every tick and renders as a constant stutter-step.
+Orders are therefore *verified* every tick and *reasserted on deviation*: the
+brain reads back the standing generator (type + destination) and only re-sends
+when the order is not standing or the leg is nearly consumed. Deviations are
+counted (`reasserts` in the read-back header) — the authority invariant is now
+a measured number, and it must stay 0 while no external system fights the brain.
 
 All commands are `SEC_GAMEMASTER`. Per-order logging is `LOG_DEBUG` on the
 `arenabots` category; state changes are `LOG_INFO`. See

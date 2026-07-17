@@ -50,14 +50,23 @@ struct BotOrder
     Position moveTo;
 
     // Authority test (gate 1): orbit a fixed centre. The circle must be
-    // clean before any other movement logic is written.
+    // clean before any other movement logic is written. The carrot leads the
+    // bot's ACTUAL ring bearing, so the circle is emergent — knockbacks and
+    // roots change where the bot is, never where the ring is.
     bool orbiting = false;
     Position orbitCentre;
     float orbitRadius = 10.0f;
-    float orbitAngle = 0.0f;    // radians, advanced every brain tick
-    float orbitStep = 0.0f;     // radians per brain tick
+    float orbitLead = 8.0f;     // carrot arc-distance ahead of the bot, yards
 
+    // Physical-order bookkeeping (finding A1): the LOGICAL order stands every
+    // tick, but a spline is only re-sent when read-back shows it is not
+    // standing or the leg is nearly consumed — an unconditional per-tick
+    // MovePoint restarts the client spline every tick and renders as a
+    // constant stutter-step.
+    Position lastIssued;
+    bool everIssued = false;
     uint32 ordersIssued = 0;
+    uint32 reasserts = 0;       // authority violations observed and repaired
 };
 
 class ArenaBrain
@@ -70,7 +79,7 @@ public:
 
     bool Enable(Player* bot, ChatHandler* handler);
     bool Disable(ObjectGuid guid, ChatHandler* handler);
-    void StartOrbit(float radius, uint32 periodMs, ChatHandler* handler);
+    void StartOrbit(float radius, float leadYards, ChatHandler* handler);
     void StopOrbit(ChatHandler* handler);
     void ReportStatus(ChatHandler* handler);
 
