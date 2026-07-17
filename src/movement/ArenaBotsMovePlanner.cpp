@@ -63,6 +63,20 @@ constexpr float TRANSIT_SAMPLE_STEP = 4.0f;
 constexpr float EXPOSURE_MARGIN_SEC = 0.5f;
 constexpr float EXPOSURE_WEIGHT = 2.0f;
 
+// GATE 4, second slice — DENIAL, the zoning term (field report: when the
+// pack split around the pillar she ran into the open, and after splitting
+// one off she abandoned a working wrap — a pure time score never valued the
+// stone standing between her and the pack). A candidate earns up to this
+// many score-seconds for the fraction of chasers whose sightline it breaks;
+// blocking 2 of 3 (+1.7s) beats any small timing edge an open-field point
+// can offer. Chasers are velocity-led (capped) so a point about to be
+// flanked already reads as flanked. The hugged pillar samples its FULL ring
+// — "block the two, face the one" is usually nowhere near opposite-the-
+// nearest.
+constexpr float DENIAL_WEIGHT_SEC = 2.5f;
+constexpr float DENIAL_LEAD_CAP_SEC = 1.0f;
+constexpr uint32 HUG_RING_SAMPLES = 12;
+
 // The hide point a pillar offers at a bearing: vmap-probe the true surface
 // (the table radii are hints; pillars are square) and stand HIDE_GAP off it.
 Position HidePointAt(Perception const& truth, CoverObject const& pillar, float bearing)
@@ -211,99 +225,138 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
     float bestScore = -std::numeric_limits<float>::max();
     uint32 bestIndex = std::numeric_limits<uint32>::max();
 
+    // DENIAL (the zoning term — old scorer lesson relearned live: a pure
+    // time score is radial flight in disguise): reward candidates for every
+    // chaser whose sightline the stone breaks, evaluated at their slightly
+    // led positions so a point about to be flanked reads as flanked. This
+    // is what makes "block the two, face the one" beat running into the
+    // open when the pack splits around the sides.
+    auto denialFor = [&](Position const& hide, float travelTime) -> float
+    {
+        float const lead = std::min(travelTime, DENIAL_LEAD_CAP_SEC);
+        uint32 total = 0;
+        uint32 blocked = 0;
+        for (UnitTrack const& enemy : truth.OpponentsOf(state.team))
+        {
+            if (!enemy.alive)
+                continue;
+            ++total;
+            Position const led(enemy.pos.GetPositionX() + enemy.vx * lead,
+                               enemy.pos.GetPositionY() + enemy.vy * lead,
+                               enemy.pos.GetPositionZ());
+            if (!truth.RayLoS(hide, led))
+                ++blocked;
+        }
+        return total ? DENIAL_WEIGHT_SEC * float(blocked) / float(total) : 0.0f;
+    };
+
     for (uint32 i = 0; i < cover->objects.size(); ++i)
     {
         CoverObject const& pillar = cover->objects[i];
         float const baseBearing = std::atan2(pillar.centre.GetPositionY() - threat.GetPositionY(),
                                              pillar.centre.GetPositionX() - threat.GetPositionX());
 
-        // Exact opposite point first, ring samples as fallbacks; rays are
-        // the only occupiability authority.
-        Position hide;
-        bool found = false;
-        for (float delta : RING_FALLBACKS)
-        {
-            hide = HidePointAt(truth, pillar, baseBearing + delta);
-            if (truth.RayOccupiable(bot->GetPosition(), hide))
-            {
-                found = true;
-                break;
-            }
-        }
-        if (!found)
-            continue;
-
-        // The sim's three terms, in seconds.
-        float travel;
+        // Bearing pool: the hugged pillar samples its WHOLE ring — when
+        // chasers split around the sides the best point is nowhere near
+        // "opposite the nearest" and must still be a candidate. Distant
+        // pillars keep the opposite point + fallbacks (from far away, the
+        // opposite side is the pillar's one honest offer). Rays remain the
+        // only occupiability authority; each pillar runs on its best
+        // occupiable bearing.
+        float bearings[HUG_RING_SAMPLES];
+        uint32 bearingCount = 0;
         if (i == huggedIndex)
         {
-            // Ring arc around her own stone: |Δbearing| × ring radius. Her
-            // own hide point is USUALLY around a corner (it sits opposite
-            // the chaser by construction) — that is a few yards of wrap,
-            // not a detour.
-            float const ringRadius = std::max(pillar.centre.GetExactDist2d(&hide), huggedDist);
-            float const botBearing = std::atan2(bot->GetPositionY() - pillar.centre.GetPositionY(),
-                                                bot->GetPositionX() - pillar.centre.GetPositionX());
-            float const hideBearing = std::atan2(hide.GetPositionY() - pillar.centre.GetPositionY(),
-                                                 hide.GetPositionX() - pillar.centre.GetPositionX());
-            float dTheta = std::fabs(hideBearing - botBearing);
-            if (dTheta > float(M_PI))
-                dTheta = 2.0f * float(M_PI) - dTheta;
-            travel = dTheta * ringRadius / botSpeed;
+            for (; bearingCount < HUG_RING_SAMPLES; ++bearingCount)
+                bearings[bearingCount] = baseBearing + float(bearingCount) * (2.0f * float(M_PI) / float(HUG_RING_SAMPLES));
         }
         else
         {
-            float const legLen = bot->GetExactDist2d(&hide);
-            travel = legLen / botSpeed;
-            if (!truth.RayLoS(bot->GetPosition(), hide))
-                travel += (pillar.flatRadius * 2.0f) * 1.5f / botSpeed;  // sim: +BLOCK*1.5 detour when the straight run is blocked
+            for (float delta : RING_FALLBACKS)
+                bearings[bearingCount++] = baseBearing + delta;
+        }
 
-            // Transit exposure: charge every stretch of the leg a chaser
-            // can cut. A fully covered dash ~triples; a leg away from a
-            // bunched pack stays cheap.
-            int const samples = std::max(1, int(legLen / TRANSIT_SAMPLE_STEP));
-            float exposedSeconds = 0.0f;
-            for (int step = 1; step <= samples; ++step)
+        for (uint32 b = 0; b < bearingCount; ++b)
+        {
+            Position const hide = HidePointAt(truth, pillar, bearings[b]);
+            if (!truth.RayOccupiable(bot->GetPosition(), hide))
+                continue;
+
+            // The sim's terms plus denial, all in seconds.
+            float travel;
+            if (i == huggedIndex)
             {
-                float const f = float(step) / float(samples);
-                float const sx = bot->GetPositionX() + (hide.GetPositionX() - bot->GetPositionX()) * f;
-                float const sy = bot->GetPositionY() + (hide.GetPositionY() - bot->GetPositionY()) * f;
-                float const herTime = legLen * f / botSpeed;
+                // Ring arc around her own stone: |Δbearing| × ring radius —
+                // a few yards of wrap, never an open-field detour.
+                float const ringRadius = std::max(pillar.centre.GetExactDist2d(&hide), huggedDist);
+                float const botBearing = std::atan2(bot->GetPositionY() - pillar.centre.GetPositionY(),
+                                                    bot->GetPositionX() - pillar.centre.GetPositionX());
+                float dTheta = std::fabs(bearings[b] - botBearing);
+                while (dTheta > float(M_PI))
+                    dTheta = std::fabs(dTheta - 2.0f * float(M_PI));
+                travel = dTheta * ringRadius / botSpeed;
+            }
+            else
+            {
+                float const legLen = bot->GetExactDist2d(&hide);
+                travel = legLen / botSpeed;
+                if (!truth.RayLoS(bot->GetPosition(), hide))
+                    travel += (pillar.flatRadius * 2.0f) * 1.5f / botSpeed;  // sim: +BLOCK*1.5 detour when the straight run is blocked
 
-                for (UnitTrack const& enemy : truth.OpponentsOf(state.team))
+                // Transit exposure: charge every stretch of the leg a
+                // chaser can cut. A fully covered dash ~triples; a leg away
+                // from a bunched pack stays cheap.
+                int const samples = std::max(1, int(legLen / TRANSIT_SAMPLE_STEP));
+                float exposedSeconds = 0.0f;
+                for (int step = 1; step <= samples; ++step)
                 {
-                    if (!enemy.alive)
-                        continue;
-                    float const dx2 = sx - enemy.pos.GetPositionX();
-                    float const dy2 = sy - enemy.pos.GetPositionY();
-                    if (std::sqrt(dx2 * dx2 + dy2 * dy2) / std::max(enemy.runSpeed, 0.1f) < herTime + EXPOSURE_MARGIN_SEC)
+                    float const f = float(step) / float(samples);
+                    float const sx = bot->GetPositionX() + (hide.GetPositionX() - bot->GetPositionX()) * f;
+                    float const sy = bot->GetPositionY() + (hide.GetPositionY() - bot->GetPositionY()) * f;
+                    float const herTime = legLen * f / botSpeed;
+
+                    for (UnitTrack const& enemy : truth.OpponentsOf(state.team))
                     {
-                        exposedSeconds += legLen / float(samples) / botSpeed;
-                        break;
+                        if (!enemy.alive)
+                            continue;
+                        float const dx2 = sx - enemy.pos.GetPositionX();
+                        float const dy2 = sy - enemy.pos.GetPositionY();
+                        if (std::sqrt(dx2 * dx2 + dy2 * dy2) / std::max(enemy.runSpeed, 0.1f) < herTime + EXPOSURE_MARGIN_SEC)
+                        {
+                            exposedSeconds += legLen / float(samples) / botSpeed;
+                            break;
+                        }
                     }
                 }
+                travel += exposedSeconds * EXPOSURE_WEIGHT;
             }
-            travel += exposedSeconds * EXPOSURE_WEIGHT;
+
+            float minChaserTime = std::numeric_limits<float>::max();
+            for (UnitTrack const& enemy : truth.OpponentsOf(state.team))
+            {
+                if (!enemy.alive)
+                    continue;
+                minChaserTime = std::min(minChaserTime, enemy.pos.GetExactDist2d(&hide) / std::max(enemy.runSpeed, 0.1f));
+            }
+
+            float const score = minChaserTime - travel + denialFor(hide, travel);
+            if (!candidates[i].found || score > candidates[i].score)
+            {
+                candidates[i].found = true;
+                candidates[i].hide = hide;
+                candidates[i].score = score;
+            }
         }
 
-        float minChaserTime = std::numeric_limits<float>::max();
-        for (UnitTrack const& enemy : truth.OpponentsOf(state.team))
-        {
-            if (!enemy.alive)
-                continue;
-            minChaserTime = std::min(minChaserTime, enemy.pos.GetExactDist2d(&hide) / std::max(enemy.runSpeed, 0.1f));
-        }
+        if (!candidates[i].found)
+            continue;
 
-        float score = minChaserTime - travel;
         if (i == anchorIndex)
-            score += HYSTERESIS_SEC;
+            candidates[i].score += HYSTERESIS_SEC;
 
-        candidates[i].found = true;
-        candidates[i].hide = hide;
-        candidates[i].score = score;
-        if (score > bestScore)
+        if (candidates[i].score > bestScore)
         {
-            bestScore = score;
+            bestScore = candidates[i].score;
             bestIndex = i;
         }
     }
