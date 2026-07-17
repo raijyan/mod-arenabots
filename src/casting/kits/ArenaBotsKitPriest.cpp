@@ -163,7 +163,19 @@ namespace
         { "Renew",           SPELL_RENEW_R1,      &RenewUsable,     &SelfTarget,   0 },
     };
 
-    Kit const KIT{ "priest", PRIEST };
+    // GATE 5 model layer — the §7 paid-for facts live in the semantics
+    // column: scream's per-victim PBAoE immunity scan (findings 132/132b).
+    // Pain Suppression / EMFH pick up SEM_TTD_TRIGGER / SEM_ALLOW_WHILE_
+    // STUNNED when their decl lines land with the full disc kit.
+    AbilityDecl const PRIEST_DECLS[] =
+    { // name              rank-1                  roles                          semantics
+        { "PsychicScream",   8122,                ROLE_PEEL | ROLE_CC,           SEM_PBAOE_BOTH_SLOTS },
+        { "PowerWordShield", SPELL_PW_SHIELD_R1,  ROLE_SURVIVAL,                 0 },
+        { "FlashHeal",       SPELL_FLASH_HEAL_R1, ROLE_SURVIVAL | ROLE_SUSTAIN,  0 },
+        { "Renew",           SPELL_RENEW_R1,      ROLE_SUSTAIN,                  0 },
+    };
+
+    Kit const KIT{ "priest", PRIEST, PRIEST_DECLS };
 }
 
 // Called from RegisterAllKits() (kits/ArenaBotsKits.cpp) — the explicit

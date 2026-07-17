@@ -4,14 +4,17 @@
 
 #include "ArenaBotsCastPlanner.h"
 
+#include "ArenaBotsAbilityBook.h"
 #include "ArenaBotsFightLog.h"
 #include "Log.h"
+#include "ObjectAccessor.h"
 #include "Player.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "StringFormat.h"
 
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <unordered_map>
 
@@ -102,6 +105,7 @@ CastOrder CastPlanner::Plan(Player* bot, BotState const& state, PerceptionView c
 
         ctx.spellId = HighestKnownRank(bot, entry.spellId);
         char const* reason = !ctx.spellId ? "unknown" : entry.usable(ctx);
+        ShadowCompare(bot, i, entry, reason, ctx, log);
         if (reason)
         {
             whyNots += Acore::StringFormat("{}{}:{}", whyNots.empty() ? "" : " ", entry.name, reason);
@@ -123,6 +127,87 @@ CastOrder CastPlanner::Plan(Player* bot, BotState const& state, PerceptionView c
     }
 
     return {};
+}
+
+// The shadow comparator (GATE 5 migration, stage 1). Hand conditions mix
+// PHYSICS (facts the model derives — cooldown, stance, rage, the range
+// window, LoS) with POLICY (healthy, victims:N, pooling rules). Only
+// physics is comparable, and only when the model derives the same class
+// of fact for that ability — a policy "in-combat" on the Battle Stance
+// entry must not read as a divergence just because the stance spell
+// itself carries no combat restriction.
+void CastPlanner::ShadowCompare(Player* bot, uint32 entryIndex, KitEntry const& entry, char const* handReason,
+    KitContext const& ctx, FightLog& log)
+{
+    if (!ctx.view || !ctx.view->truth)
+        return;
+
+    AbilityBook const* book = BookFor(bot);
+    if (!book)
+        return;
+
+    AbilitySpec const* spec = book->SpecFor(entry.spellId);
+    bool const handUsable = handReason == nullptr;
+
+    // T0: the model dropped an unknown spell. Hand "unknown" agrees;
+    // hand-usable against a missing spec is itself a divergence.
+    std::string diverge;
+    if (!spec)
+    {
+        if (handUsable)
+            diverge = "hand=ok model=t0-unknown";
+    }
+    else
+    {
+        char const* model = CheckT1(*spec, bot);
+        Unit* target = nullptr;
+        bool targetResolvable = true;
+        if (!model && !spec->selfAnchoredAoE)
+        {
+            ObjectGuid const targetGuid = entry.target ? entry.target(ctx) : bot->GetGUID();
+            target = targetGuid == bot->GetGUID() ? bot
+                : (targetGuid ? ObjectAccessor::GetUnit(*bot, targetGuid) : nullptr);
+            targetResolvable = target != nullptr;
+            if (target)
+                model = CheckT2(*spec, bot, target, *ctx.view->truth);
+        }
+
+        bool const modelUsable = model == nullptr;
+        if (handUsable && !modelUsable)
+            diverge = Acore::StringFormat("hand=ok model={}", model);
+        else if (!handUsable && modelUsable && targetResolvable)
+        {
+            // The hand said no for a reason the model also derives —
+            // then the model must agree it is blocked.
+            bool comparable = false;
+            if (std::strncmp(handReason, "cd:", 3) == 0)
+                comparable = true;
+            else if (std::strcmp(handReason, "rage") == 0)
+                comparable = spec->powerCost > 0;
+            else if (std::strcmp(handReason, "stance") == 0)
+                comparable = spec->requiredStanceMask != 0;
+            else if (std::strcmp(handReason, "in-combat") == 0)
+                comparable = spec->requiresOutOfCombat;
+            else if (std::strcmp(handReason, "too-close") == 0 || std::strcmp(handReason, "out-of-range") == 0
+                || std::strcmp(handReason, "no-los") == 0)
+                comparable = true;
+            if (comparable)
+                diverge = Acore::StringFormat("hand={} model=ok", handReason);
+        }
+    }
+
+    uint64 const key = uint64(bot->GetGUID().GetCounter()) << 8 | entryIndex;
+    std::string& last = _lastDiverge[key];
+    if (last == diverge)
+        return;
+    last = diverge;
+    if (diverge.empty())
+        return;     // back in agreement — stay quiet, the transition into divergence told the story
+
+    std::string const line = Acore::StringFormat("MODEL-DIVERGE bot={} entry={} {}",
+        bot->GetName(), entry.name, diverge);
+    LOG_INFO("arenabots", "{}", line);
+    log.Event("MODEL-DIVERGE", line);
 }
 
 } // namespace Arenabots

@@ -4,6 +4,7 @@
 
 #include "ArenaBotsBrain.h"
 
+#include "ArenaBotsAbilityBook.h"
 #include "Chat.h"
 #include "Log.h"
 #include "Map.h"
@@ -214,6 +215,10 @@ bool ArenaBrain::Adopt(Player* bot, ChatHandler* handler)
             handler->PSendSysMessage("ArenaBrain: {} is already controlled.", bot->GetName());
         return false;
     }
+
+    // Fresh ability book per adoption — the model layer caches specs
+    // against the spellbook, and a re-adopted bot may have respecced.
+    InvalidateBook(bot->GetGUID());
 
     LOG_INFO("arenabots", "brain[{}]: adopt {} ({})", _matchId, bot->GetName(), bot->GetGUID().ToString());
     LogReadBack(bot, itr->second.order, "adopt", handler);

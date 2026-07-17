@@ -1,0 +1,201 @@
+/*
+ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license: https://github.com/azerothcore/azerothcore-wotlk/blob/master/LICENSE-AGPL3
+ */
+
+#ifndef MOD_ARENABOTS_ARENABOTSABILITY_H
+#define MOD_ARENABOTS_ARENABOTSABILITY_H
+
+/*
+ * GATE 5 — the ability MODEL layer (plan: peaceful-discovering-river).
+ * One ability = three layers with different lifetimes:
+ *
+ *   AbilityDecl — hand-authored, ONE line per ability, in the class kit
+ *                 file. Only two facts are irreducibly human: roles (intent
+ *                 — DBC knows Psychic Scream fears, it cannot know Mike
+ *                 uses it as a PEEL) and the handful of semantics bits for
+ *                 facts implemented as core spell SCRIPTS, not DBC data.
+ *
+ *   AbilitySpec — derived once per bot at book build from SpellInfo + the
+ *                 actual spellbook, cached, immutable. Everything the old
+ *                 kits hand-encoded (cooldown, range, stance, resource,
+ *                 LoS flags, sibling gates) is DERIVED here — the server
+ *                 already knows; we ask instead of re-authoring.
+ *
+ *   Clocks / Projection — runtime queries, pure arithmetic over the spec
+ *                 plus live state. What the decision engine consumes.
+ *
+ * Roles are search priors (candidate pruning, phase weighting) — NEVER
+ * behaviour. Semantics bits are pre-seeded with exactly the four paid-for
+ * findings from docs/arenabrain-design.md §7; every further bit is added
+ * only when a MODEL-DIVERGE log shows a hot divergence — findings-before-
+ * code applied to the model itself.
+ */
+
+#include "ObjectGuid.h"
+#include "Position.h"
+#include "SharedDefines.h"
+
+class SpellInfo;
+
+namespace Arenabots
+{
+
+struct AbilityDecl;
+
+enum RoleMask : uint16
+{
+    ROLE_OPENER    = 0x0001,
+    ROLE_CLOSER    = 0x0002,
+    ROLE_PEEL      = 0x0004,
+    ROLE_SETUP     = 0x0008,
+    ROLE_BURST     = 0x0010,
+    ROLE_SUSTAIN   = 0x0020,
+    ROLE_SURVIVAL  = 0x0040,
+    ROLE_CC        = 0x0080,
+    ROLE_INTERRUPT = 0x0100,
+    ROLE_DISPEL    = 0x0200,
+    ROLE_MOBILITY  = 0x0400,
+    ROLE_RESOURCE  = 0x0800,
+    ROLE_POSTURE   = 0x1000
+};
+
+// The escape hatch for facts living in core spell SCRIPTS rather than DBC
+// data. Pre-seeded with the four paid-for §7 findings only.
+enum SemMask : uint32
+{
+    // Finding 132/132b: hostile self-anchored PBAoE — victims are scanned
+    // per-unit on BOTH target slots, and the caster's OWN immunity (her
+    // Fear Ward) must never veto the cast.
+    SEM_PBAOE_BOTH_SLOTS = 0x01,
+
+    // EMFH-class: usable under loss of control even where the DBC attr
+    // does not say so (finding 135's ALLOW_WHILE_* gate, forced open).
+    SEM_ALLOW_WHILE_STUNNED = 0x02,
+
+    // Pain Suppression class: fires on PREDICTED time-to-die, never an
+    // hp% panic line — consumed by the engine's selfSurvival term.
+    SEM_TTD_TRIGGER = 0x04,
+
+    // Offensive filler sharing the heal school (finding 134): a kick
+    // caught mid-cast locks the heals too — interruptRisk prices it.
+    SEM_HEAL_LOCKOUT_RISK = 0x08
+};
+
+// hand-authored: ONE line per ability in the class kit file.
+struct AbilityDecl
+{
+    char const* name;       // log identity
+    uint32 spellIdR1;       // rank-1 id; HighestKnownRank resolves the best known rank
+    uint16 roles;           // RoleMask — intent, not physics
+    uint32 semantics;       // SemMask overrides, default 0
+};
+
+enum class EffectKind : uint8
+{
+    Damage,
+    Heal,
+    Absorb,
+    CC,
+    Dispel,
+    Interrupt,
+    Posture,
+    Resource,
+    Movement,
+    Buff
+};
+
+// Derived once per owner at book build — immutable, everything computed
+// from SpellInfo + the spellbook. MAX_ENABLES: enabler edges are ONE-TO-
+// MANY (Berserker Stance serves both Intercept and Pummel).
+struct AbilitySpec
+{
+    static constexpr uint8 MAX_KINDS = 3;
+    static constexpr uint8 MAX_ENABLES = 4;
+
+    AbilityDecl const* decl = nullptr;
+    uint32 spellId = 0;                 // best known rank
+    SpellInfo const* info = nullptr;
+
+    EffectKind kinds[MAX_KINDS] = {};
+    uint8 kindCount = 0;
+
+    uint64 mechanicMask = 0;
+    uint8 drGroup = 0;                  // DiminishingGroup
+    SpellSchoolMask school = SPELL_SCHOOL_MASK_NORMAL;
+    Powers powerType = POWER_MANA;
+    uint32 powerCost = 0;
+    float minRangeYd = 0.0f;            // raw DBC window; the reach mirror adjusts at check time
+    float maxRangeYd = 0.0f;
+    float aoeRadiusYd = 0.0f;
+    bool selfAnchoredAoE = false;
+    bool hostile = false;
+    uint32 requiredStanceMask = 0;      // SpellInfo::Stances
+    bool allowWhileStunned = false;
+    bool allowWhileFeared = false;
+    bool allowWhileConfused = false;
+    bool usableMoving = false;
+    bool requiresOutOfCombat = false;
+    uint32 baseCastMs = 0;              // unhastened; QueryClocks recomputes live
+    uint32 gcdMs = 0;                   // StartRecoveryTime
+    uint32 grantsStanceMask = 0;        // posture: stance bits this cast turns on
+    Powers generatesPower = MAX_POWERS; // resource: power type this cast generates
+    int32 generatesAmount = 0;
+
+    // Enabler edges (computed, one-to-many): indices into the book of
+    // specs THIS spec serves — a stance granting their required form, or
+    // a generator feeding their unmet power cost.
+    uint8 enables[MAX_ENABLES] = {};
+    uint8 enableCount = 0;
+
+    [[nodiscard]] bool HasKind(EffectKind kind) const
+    {
+        for (uint8 i = 0; i < kindCount; ++i)
+            if (kinds[i] == kind)
+                return true;
+        return false;
+    }
+
+    [[nodiscard]] bool HasRole(uint16 role) const { return decl && (decl->roles & role); }
+    [[nodiscard]] bool HasSem(uint32 sem) const { return decl && (decl->semantics & sem); }
+};
+
+// QueryClocks — pure arithmetic, no allocation, safe every tick.
+struct Clocks
+{
+    static constexpr uint32 NEVER_MS = 3600000;     // resource/CD sentinel: not within any horizon
+
+    uint32 readyInMs = 0;           // max(cooldown, gcd, resourceEta) — 0 = now
+    uint32 castMs = 0;
+    uint32 travelMs = 0;
+    uint32 landsInMs = 0;           // readyIn + cast + travel
+    uint32 busyMs = 0;              // GCD-slot occupancy: the "I only have time for ?" number
+    uint32 effectDurationMs = 0;    // DR-adjusted PREDICTED duration at the read level
+    uint8 drLevelNow = 0;
+    uint32 drResetInMs = 0;         // 15s rule (upper bound; exact hit time is core-private)
+};
+
+// Project — computed consequences through the REAL pipelines (damage /
+// heal bonuses, armor, DR). veto != nullptr means the lane is dead for
+// this target right now ("immune", "dr:dead").
+struct Projection
+{
+    float dmgLo = 0.0f;
+    float dmgHi = 0.0f;
+    float critChance = 0.0f;
+    float healLo = 0.0f;
+    float healHi = 0.0f;
+    float absorb = 0.0f;
+    uint32 ccAppliedMs = 0;
+    uint8 drLevelAfter = 0;
+    uint32 auraGrantedMs = 0;
+    SpellSchoolMask lockoutExposure = SPELL_SCHOOL_MASK_NONE;   // model reports exposure; ENGINE prices it
+    uint32 lockoutWindowMs = 0;
+    Position selfPosAfter;
+    float distanceClosedYd = 0.0f;
+    int32 resourceDelta = 0;
+    char const* veto = nullptr;
+};
+
+} // namespace Arenabots
+
+#endif // MOD_ARENABOTS_ARENABOTSABILITY_H

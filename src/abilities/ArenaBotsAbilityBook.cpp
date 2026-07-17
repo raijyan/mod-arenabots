@@ -1,0 +1,395 @@
+/*
+ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license: https://github.com/azerothcore/azerothcore-wotlk/blob/master/LICENSE-AGPL3
+ */
+
+#include "ArenaBotsAbilityBook.h"
+
+#include "ArenaBotsKit.h"
+#include "ArenaBotsPerception.h"
+#include "CharmInfo.h"
+#include "Log.h"
+#include "ObjectAccessor.h"
+#include "Player.h"
+#include "SpellAuraDefines.h"
+#include "SpellDefines.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <unordered_map>
+
+namespace Arenabots
+{
+
+namespace
+{
+// Energy regenerates ~10/s baseline; the one power pool whose refill is a
+// readable clock. Rage and mana ETAs are NOT predictable arithmetic (swings
+// landing, spirit/mp5 states) — they read as NEVER and the enabler edges /
+// PREP actions handle the rage economy instead.
+constexpr uint32 ENERGY_MS_PER_POINT = 100;
+
+void AddKind(AbilitySpec& spec, EffectKind kind)
+{
+    if (spec.kindCount >= AbilitySpec::MAX_KINDS)
+        return;
+    for (uint8 i = 0; i < spec.kindCount; ++i)
+        if (spec.kinds[i] == kind)
+            return;
+    spec.kinds[spec.kindCount++] = kind;
+}
+
+bool IsCcAura(AuraType aura)
+{
+    switch (aura)
+    {
+        case SPELL_AURA_MOD_FEAR:
+        case SPELL_AURA_MOD_STUN:
+        case SPELL_AURA_MOD_CONFUSE:
+        case SPELL_AURA_MOD_CHARM:
+        case SPELL_AURA_MOD_POSSESS:
+        case SPELL_AURA_MOD_ROOT:
+        case SPELL_AURA_MOD_PACIFY:
+        case SPELL_AURA_MOD_PACIFY_SILENCE:
+        case SPELL_AURA_MOD_SILENCE:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// One effect's contribution to the spec's derived kinds/facts.
+void DeriveEffect(AbilitySpec& spec, Player* owner, uint8 effIndex)
+{
+    SpellEffectInfo const& effect = spec.info->Effects[effIndex];
+    switch (effect.Effect)
+    {
+        case SPELL_EFFECT_SCHOOL_DAMAGE:
+        case SPELL_EFFECT_WEAPON_DAMAGE:
+        case SPELL_EFFECT_WEAPON_DAMAGE_NOSCHOOL:
+        case SPELL_EFFECT_WEAPON_PERCENT_DAMAGE:
+        case SPELL_EFFECT_NORMALIZED_WEAPON_DMG:
+            AddKind(spec, EffectKind::Damage);
+            break;
+        case SPELL_EFFECT_HEAL:
+        case SPELL_EFFECT_HEAL_PCT:
+        case SPELL_EFFECT_HEAL_MAX_HEALTH:
+            AddKind(spec, EffectKind::Heal);
+            break;
+        case SPELL_EFFECT_INTERRUPT_CAST:
+            AddKind(spec, EffectKind::Interrupt);
+            break;
+        case SPELL_EFFECT_DISPEL:
+            AddKind(spec, EffectKind::Dispel);
+            break;
+        case SPELL_EFFECT_ENERGIZE:
+        case SPELL_EFFECT_ENERGIZE_PCT:
+            AddKind(spec, EffectKind::Resource);
+            spec.generatesPower = Powers(effect.MiscValue);
+            spec.generatesAmount = effect.CalcValue(owner);
+            break;
+        case SPELL_EFFECT_CHARGE:
+        case SPELL_EFFECT_CHARGE_DEST:
+        case SPELL_EFFECT_LEAP:
+        case SPELL_EFFECT_LEAP_BACK:
+            AddKind(spec, EffectKind::Movement);
+            break;
+        case SPELL_EFFECT_APPLY_AURA:
+            switch (effect.ApplyAuraName)
+            {
+                case SPELL_AURA_MOD_SHAPESHIFT:
+                    AddKind(spec, EffectKind::Posture);
+                    if (effect.MiscValue > 0)
+                        spec.grantsStanceMask |= 1u << (effect.MiscValue - 1);
+                    break;
+                case SPELL_AURA_SCHOOL_ABSORB:
+                    AddKind(spec, EffectKind::Absorb);
+                    break;
+                case SPELL_AURA_PERIODIC_HEAL:
+                    AddKind(spec, EffectKind::Heal);
+                    break;
+                case SPELL_AURA_PERIODIC_DAMAGE:
+                case SPELL_AURA_PERIODIC_LEECH:
+                    AddKind(spec, EffectKind::Damage);
+                    break;
+                case SPELL_AURA_MOD_INCREASE_SPEED:
+                case SPELL_AURA_MOD_SPEED_ALWAYS:
+                    AddKind(spec, EffectKind::Movement);
+                    break;
+                default:
+                    if (IsCcAura(effect.ApplyAuraName))
+                        AddKind(spec, EffectKind::CC);
+                    else
+                        AddKind(spec, EffectKind::Buff);
+                    break;
+            }
+            break;
+        default:
+            break;
+    }
+}
+}
+
+void AbilityBook::Build(Player* owner, std::span<AbilityDecl const> decls)
+{
+    _specs.clear();
+    _owner = owner->GetGUID();
+    _spellbookSize = owner->GetSpellMap().size();
+    _specs.reserve(decls.size());
+
+    for (AbilityDecl const& decl : decls)
+    {
+        // T0: unknown spells never enter the book — the spellbook is the
+        // spec detector, at ability granularity.
+        uint32 const spellId = HighestKnownRank(owner, decl.spellIdR1);
+        if (!spellId)
+            continue;
+
+        SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+        if (!info)
+            continue;
+
+        AbilitySpec spec;
+        spec.decl = &decl;
+        spec.spellId = spellId;
+        spec.info = info;
+
+        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+            DeriveEffect(spec, owner, i);
+
+        spec.mechanicMask = info->GetAllEffectsMechanicMask();
+        spec.drGroup = uint8(GetDiminishingReturnsGroupForSpell(info, false));
+        spec.school = info->GetSchoolMask();
+        spec.powerType = Powers(info->PowerType);
+        spec.powerCost = uint32(std::max(0, info->CalcPowerCost(owner, spec.school)));
+        spec.minRangeYd = info->GetMinRange(false);
+        spec.maxRangeYd = info->GetMaxRange(false);
+        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+            if (info->Effects[i].RadiusEntry)
+                spec.aoeRadiusYd = std::max(spec.aoeRadiusYd, info->Effects[i].CalcRadius(owner));
+        spec.hostile = !info->IsPositive();
+        spec.selfAnchoredAoE = spec.aoeRadiusYd > 0.0f && spec.hostile && !info->NeedsExplicitUnitTarget();
+        spec.requiredStanceMask = info->Stances;
+        spec.allowWhileStunned = info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_STUNNED)
+            || (decl.semantics & SEM_ALLOW_WHILE_STUNNED);
+        spec.allowWhileFeared = info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_FLEEING)
+            || (decl.semantics & SEM_ALLOW_WHILE_STUNNED);
+        spec.allowWhileConfused = info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_CONFUSED)
+            || (decl.semantics & SEM_ALLOW_WHILE_STUNNED);
+        spec.baseCastMs = info->CalcCastTime();
+        spec.gcdMs = info->StartRecoveryTime;
+        spec.requiresOutOfCombat = info->HasAttribute(SPELL_ATTR0_NOT_IN_COMBAT_ONLY_PEACEFUL);
+        spec.usableMoving = (spec.baseCastMs == 0 && !info->IsChanneled())
+            || !(info->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT);
+
+        _specs.push_back(spec);
+    }
+
+    // Enabler edges — computed, one-to-many: A serves B when A grants a
+    // stance in B's required mask (Berserker Stance → Intercept AND
+    // Pummel), or generates B's power type while B has a cost to meet
+    // (Bloodrage → Intercept). The warrior kit's hand-rolled sibling
+    // gating, as a general derived relation.
+    for (uint32 a = 0; a < _specs.size(); ++a)
+    {
+        for (uint32 b = 0; b < _specs.size(); ++b)
+        {
+            if (a == b || _specs[a].enableCount >= AbilitySpec::MAX_ENABLES)
+                continue;
+
+            bool const servesStance = _specs[a].grantsStanceMask
+                && (_specs[a].grantsStanceMask & _specs[b].requiredStanceMask);
+            bool const servesPower = _specs[a].generatesPower != MAX_POWERS
+                && _specs[a].generatesPower == _specs[b].powerType && _specs[b].powerCost > 0;
+            if (servesStance || servesPower)
+                _specs[a].enables[_specs[a].enableCount++] = uint8(b);
+        }
+    }
+
+    LOG_DEBUG("arenabots", "book: built {} specs for {} ({} decls, spellbook {})",
+        _specs.size(), owner->GetName(), decls.size(), _spellbookSize);
+}
+
+AbilitySpec const* AbilityBook::SpecFor(uint32 spellIdR1) const
+{
+    for (AbilitySpec const& spec : _specs)
+        if (spec.decl && spec.decl->spellIdR1 == spellIdR1)
+            return &spec;
+    return nullptr;
+}
+
+namespace
+{
+    std::unordered_map<ObjectGuid, AbilityBook>& Books()
+    {
+        static std::unordered_map<ObjectGuid, AbilityBook> books;
+        return books;
+    }
+}
+
+AbilityBook const* BookFor(Player* owner)
+{
+    Kit const* kit = KitFor(owner->getClass(), 0);
+    if (!kit || kit->decls.empty())
+        return nullptr;
+
+    AbilityBook& book = Books()[owner->GetGUID()];
+    if (book.Owner() != owner->GetGUID() || book.SpellbookSize() != owner->GetSpellMap().size())
+        book.Build(owner, kit->decls);
+    return &book;
+}
+
+void InvalidateBook(ObjectGuid owner)
+{
+    Books().erase(owner);
+}
+
+char const* CheckT1(AbilitySpec const& spec, Player* self)
+{
+    if (!self->IsAlive())
+        return "dead";
+
+    // The lost-control gate, per control TYPE — ALLOW_WHILE_* spells pass
+    // exactly the states they are flagged for (finding 135: the blanket
+    // gate blocked EMFH precisely when CC-chained).
+    if (self->HasUnitState(UNIT_STATE_STUNNED) && !spec.allowWhileStunned)
+        return "cc";
+    if (self->HasUnitState(UNIT_STATE_FLEEING) && !spec.allowWhileFeared)
+        return "cc";
+    if (self->HasUnitState(UNIT_STATE_CONFUSED) && !spec.allowWhileConfused)
+        return "cc";
+
+    if (spec.requiredStanceMask)
+    {
+        ShapeshiftForm const form = self->GetShapeshiftForm();
+        uint32 const formMask = form ? 1u << (form - 1) : 0;
+        if (!(spec.requiredStanceMask & formMask))
+            return "stance";
+    }
+
+    if (spec.requiresOutOfCombat && self->IsInCombat())
+        return "in-combat";
+
+    if (self->HasSpellCooldown(spec.spellId))
+    {
+        // Single-threaded world tick: static buffer keeps this allocation-free.
+        static char reason[24];
+        std::snprintf(reason, sizeof(reason), "cd:%.1fs", float(self->GetSpellCooldownDelay(spec.spellId)) / 1000.0f);
+        return reason;
+    }
+
+    if (spec.powerCost && self->GetPower(spec.powerType) < int32(spec.powerCost))
+        return "power";
+
+    // No GCD verdict here: the GCD is a CLOCK (Clocks.readyInMs), not a
+    // validity fact — the executor idempotently retries through it and
+    // the engine prices it, exactly as the hand conditions always did.
+    return nullptr;
+}
+
+char const* CheckT2(AbilitySpec const& spec, Player* self, Unit* target, Perception const& truth)
+{
+    // Hostile self-anchored PBAoE: victim count is engine PRICING, not
+    // validity (core happily casts a zero-victim scream), and per-victim
+    // immunity is scanned in PBAoEVictims — never a cast veto (132/132b).
+    if (spec.selfAnchoredAoE)
+        return nullptr;
+
+    if (!target)
+        return "no-target";
+    if (target == self)
+        return nullptr;
+
+    if (!target->IsAlive())
+        return "target-dead";
+
+    float const dist = self->GetExactDist(target);
+    if (dist < EffectiveMinRange(spec, self, target))
+        return "range:min";
+    if (spec.maxRangeYd > 0.0f && dist > EffectiveMaxRange(spec, self, target))
+        return "range:max";
+
+    if (!truth.RayLoS(self->GetPosition(), target->GetPosition()))
+        return "no-los";
+
+    if (spec.hostile && target->IsImmunedToSpell(spec.info, self))
+        return "immune";
+
+    return nullptr;
+}
+
+Clocks QueryClocks(AbilitySpec const& spec, Player* self, Unit* target, float distYd)
+{
+    Clocks clocks;
+
+    uint32 const cdMs = self->HasSpellCooldown(spec.spellId) ? self->GetSpellCooldownDelay(spec.spellId) : 0;
+    uint32 const gcdMs = self->GetGlobalCooldownMgr().GetGlobalCooldown(spec.info);
+
+    uint32 resourceEtaMs = 0;
+    if (spec.powerCost)
+    {
+        int32 const pool = self->GetPower(spec.powerType);
+        if (pool < int32(spec.powerCost))
+            resourceEtaMs = spec.powerType == POWER_ENERGY
+                ? (spec.powerCost - pool) * ENERGY_MS_PER_POINT
+                : Clocks::NEVER_MS;
+    }
+
+    clocks.readyInMs = std::max({ cdMs, gcdMs, resourceEtaMs });
+    clocks.castMs = spec.info->CalcCastTime(self);
+    clocks.travelMs = spec.info->Speed > 0.0f && distYd > 0.0f
+        ? uint32(distYd / spec.info->Speed * float(IN_MILLISECONDS))
+        : 0;
+    clocks.landsInMs = clocks.readyInMs + clocks.castMs + clocks.travelMs;
+    clocks.busyMs = std::max(clocks.castMs, spec.gcdMs);
+
+    if (spec.drGroup && target && spec.hostile)
+    {
+        DiminishingGroup const group = DiminishingGroup(spec.drGroup);
+        DiminishingLevels const level = target->GetDiminishing(group);
+        int32 duration = spec.info->GetMaxDuration();
+        if (duration > 0)
+        {
+            target->ApplyDiminishingToDuration(group, duration, self, level,
+                GetDiminishingReturnsLimitDuration(group, spec.info));
+            clocks.effectDurationMs = uint32(std::max(0, duration));
+        }
+        clocks.drLevelNow = uint8(level);
+        // The exact 15s window start is core-private; the rule gives the
+        // upper bound, refined by observation in the ledger views.
+        clocks.drResetInMs = level > DIMINISHING_LEVEL_1 ? 15000 : 0;
+    }
+    else if (spec.info->GetMaxDuration() > 0)
+        clocks.effectDurationMs = uint32(spec.info->GetMaxDuration());
+
+    return clocks;
+}
+
+uint32 PBAoEVictims(AbilitySpec const& spec, Player* self, Perception const& truth, TeamId team)
+{
+    if (!spec.selfAnchoredAoE)
+        return 0;
+
+    uint32 victims = 0;
+    for (UnitTrack const& enemy : truth.OpponentsOf(team))
+    {
+        if (!enemy.alive)
+            continue;
+        if (self->GetExactDist2d(&enemy.pos) > spec.aoeRadiusYd)
+            continue;
+        if (!truth.RayLoS(self->GetPosition(), enemy.pos))
+            continue;
+
+        // Per-victim immunity — the Fear Ward lesson: immunity lives on
+        // each victim, never on the cast (findings 132/132b).
+        if (Player* victim = ObjectAccessor::FindPlayer(enemy.guid))
+            if (victim->IsImmunedToSpell(spec.info, self))
+                continue;
+
+        ++victims;
+    }
+    return victims;
+}
+
+} // namespace Arenabots

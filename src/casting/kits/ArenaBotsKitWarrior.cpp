@@ -184,7 +184,20 @@ namespace
         { "Intercept",       SPELL_INTERCEPT_R1,     &InterceptUsable,       &FocusTarget, 0 },
     };
 
-    Kit const KIT{ "warrior", WARRIOR };
+    // GATE 5 model layer — one hand-authored line per ability: roles are
+    // intent, semantics are the script-not-DBC escape hatch, everything
+    // else (cooldown, range window, stance, rage cost, the stance/rage
+    // enabler edges) is DERIVED by the book builder.
+    AbilityDecl const WARRIOR_DECLS[] =
+    { // name              rank-1                  roles                       semantics
+        { "BattleStance",    SPELL_BATTLE_STANCE,    ROLE_POSTURE,               0 },
+        { "Charge",          SPELL_CHARGE_R1,        ROLE_OPENER | ROLE_CLOSER,  0 },
+        { "Bloodrage",       SPELL_BLOODRAGE,        ROLE_RESOURCE,              0 },
+        { "BerserkerStance", SPELL_BERSERKER_STANCE, ROLE_POSTURE,               0 },
+        { "Intercept",       SPELL_INTERCEPT_R1,     ROLE_CLOSER,                0 },
+    };
+
+    Kit const KIT{ "warrior", WARRIOR, WARRIOR_DECLS };
 }
 
 // Called from RegisterAllKits() (kits/ArenaBotsKits.cpp) — the explicit

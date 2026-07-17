@@ -1,0 +1,91 @@
+/*
+ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license: https://github.com/azerothcore/azerothcore-wotlk/blob/master/LICENSE-AGPL3
+ */
+
+#ifndef MOD_ARENABOTS_ARENABOTSABILITYBOOK_H
+#define MOD_ARENABOTS_ARENABOTSABILITYBOOK_H
+
+/*
+ * GATE 5 — the ability book: AbilityDecl tables resolved against a
+ * player's ACTUAL spellbook into cached AbilitySpecs (T0: unknown spells
+ * never enter the book — the spellbook is the spec detector), plus the
+ * tiered runtime validity checks the engine prunes with:
+ *
+ *   T1 (per tick, ~ns)      — cooldown/power/stance/alive/lost-control.
+ *   T2 (survivors in range) — reach-mirrored range, RayLoS, immunity.
+ *   T3 (finalists, ≤2/bot/tick) — the CheckCast(true) oracle: construct
+ *       a throwaway Spell, check, delete — NEVER prepare(). A T1/T2 "yes"
+ *       the oracle rejects logs MODEL-DIVERGE: the model's own bug report,
+ *       what keeps derived checks honest forever.
+ *
+ * The same book built from an enemy Player* is threat foresight (gate 3):
+ * closer/kick/burst hazard clocks all fall out of Enumerate + QueryClocks.
+ */
+
+#include "ArenaBotsAbility.h"
+
+#include <span>
+#include <vector>
+
+class Player;
+class Unit;
+
+namespace Arenabots
+{
+
+class Perception;
+
+class AbilityBook
+{
+public:
+    void Build(Player* owner, std::span<AbilityDecl const> decls);
+
+    [[nodiscard]] std::span<AbilitySpec const> Specs() const { return _specs; }
+    [[nodiscard]] AbilitySpec const* SpecFor(uint32 spellIdR1) const;   // by the decl's rank-1 id
+    [[nodiscard]] ObjectGuid Owner() const { return _owner; }
+    [[nodiscard]] uint32 SpellbookSize() const { return _spellbookSize; }
+
+private:
+    std::vector<AbilitySpec> _specs;
+    ObjectGuid _owner;
+    uint32 _spellbookSize = 0;      // rebuild trigger: the spellbook changed (respec)
+};
+
+// Lazy per-player book store (single-threaded world tick). Books build
+// from the player's CLASS decl table (the kit registry) on first use and
+// rebuild automatically when the spellbook size changes.
+AbilityBook const* BookFor(Player* owner);
+void InvalidateBook(ObjectGuid owner);
+
+// Tier checks. nullptr = pass; else a stable prefix-tagged reason usable
+// directly in CAST-PICK/PLAN logs: "dead", "cc", "stance", "in-combat",
+// "cd:8.2s", "power", "no-target", "target-dead", "range:min",
+// "range:max", "no-los", "immune".
+char const* CheckT1(AbilitySpec const& spec, Player* self);
+char const* CheckT2(AbilitySpec const& spec, Player* self, Unit* target, Perception const& truth);
+
+// Pure clock arithmetic — safe every tick, no allocation. target may be
+// nullptr (self-casts / no DR read); distYd feeds travel time.
+Clocks QueryClocks(AbilitySpec const& spec, Player* self, Unit* target, float distYd);
+
+// Computed consequences through the real pipelines. target must be the
+// resolved victim (self for self-casts).
+Projection Project(AbilitySpec const& spec, Player* self, Unit* target);
+
+// T3 — allocates a throwaway Spell; finalists only, never in the search.
+SpellCastResult OracleCheckCast(Player* self, uint32 spellId, Unit* target);
+
+// THE combat-reach mirror of core Spell::CheckRange — the one place the
+// arithmetic lives (the old kits' hand-tuned 12y closer floor derives
+// from this). Distances compare against plain GetExactDist.
+float EffectiveMinRange(AbilitySpec const& spec, Player const* self, Unit const* target);
+float EffectiveMaxRange(AbilitySpec const& spec, Player const* self, Unit const* target);
+
+// Hostile self-anchored PBAoE victim count: per-victim immunity on every
+// unit in the radius; the caster's own immunity never vetoes
+// (SEM_PBAOE_BOTH_SLOTS — findings 132/132b).
+uint32 PBAoEVictims(AbilitySpec const& spec, Player* self, Perception const& truth, TeamId team);
+
+} // namespace Arenabots
+
+#endif // MOD_ARENABOTS_ARENABOTSABILITYBOOK_H

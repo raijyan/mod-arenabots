@@ -29,6 +29,7 @@
  * weave/DR/mana rules are the conditions.
  */
 
+#include "ArenaBotsAbility.h"
 #include "ArenaBotsDirectives.h"
 #include "ArenaBotsPerception.h"
 
@@ -72,6 +73,13 @@ struct Kit
 {
     char const* name = "";
     std::span<KitEntry const> entries;
+
+    // GATE 5 model layer: the hand-authored ability lines (one per
+    // ability — roles + semantics; everything else derived). The book
+    // builder resolves these against the bot's actual spellbook; during
+    // the shadow migration the planner cross-checks entry conditions
+    // against the model and logs MODEL-DIVERGE on disagreement.
+    std::span<AbilityDecl const> decls;
 };
 
 // Registry — lookup by core class/spec ids. Registration is EXPLICIT:

@@ -16,6 +16,9 @@
 #include "ArenaBotsDirectives.h"
 #include "ArenaBotsKit.h"
 
+#include <string>
+#include <unordered_map>
+
 class Player;
 
 namespace Arenabots
@@ -28,6 +31,18 @@ class CastPlanner
 public:
     // Returns an inactive order until gate 2 wires the first kit entry.
     [[nodiscard]] CastOrder Plan(Player* bot, BotState const& state, PerceptionView const& view, FightLog& log);
+
+private:
+    // GATE 5 migration, shadow stage: cross-check each evaluated entry's
+    // hand condition against the ability model and log MODEL-DIVERGE on
+    // disagreement — behaviour unchanged, divergences burned down before
+    // any condition is swapped.
+    void ShadowCompare(Player* bot, uint32 entryIndex, KitEntry const& entry, char const* handReason,
+        KitContext const& ctx, FightLog& log);
+
+    // Divergence transitions per (bot, entry) — the 50ms retry stream
+    // must not repeat an unchanged disagreement every tick.
+    std::unordered_map<uint64, std::string> _lastDiverge;
 };
 
 } // namespace Arenabots
