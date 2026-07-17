@@ -27,6 +27,18 @@ ArenaBots.Enable = 1
 ArenaBots.Brain.TickMs = 100
 
 #
+# Difficulty (GATE 6 — not read yet). The brain always computes its perfect
+# game; these knobs degrade what it may see and do, at exactly two choke
+# points (see src/difficulty/). Planned keys:
+#
+# ArenaBots.Difficulty.Preset = 3            # 0 casual .. 3 cutthroat (knob bundle)
+# ArenaBots.Difficulty.ReactionLatencyMs = 0
+# ArenaBots.Difficulty.AimErrorYd = 0
+# ArenaBots.Difficulty.MistakeRate = 0
+# ArenaBots.Difficulty.LedgerFidelity = 0    # 0 = perfect info .. N = observed-only
+#
+
+#
 # Dedicated log channel. Uncomment to route the "arenabots" logger to its
 # own file. NOTE: the trailing "w" mode TRUNCATES the file on every server
 # boot - capture logs before restarting, or switch to "a" to append.

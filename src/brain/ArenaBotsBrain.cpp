@@ -1,0 +1,224 @@
+/*
+ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license: https://github.com/azerothcore/azerothcore-wotlk/blob/master/LICENSE-AGPL3
+ */
+
+#include "ArenaBotsBrain.h"
+
+#include "Chat.h"
+#include "Log.h"
+#include "MotionMaster.h"
+#include "ObjectAccessor.h"
+#include "Player.h"
+#include "StringFormat.h"
+#include "Timer.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace Arenabots
+{
+
+void ArenaBrain::Update(uint32 diff)
+{
+    if (_roster.empty())
+        return;
+
+    _timer += diff;
+    if (_timer < _tickMs)
+        return;
+
+    _timer = 0;
+    Think();
+}
+
+void ArenaBrain::Think()
+{
+    // GATE 3: _perception.Refresh(map, _roster);
+    PerceptionView view = _difficulty.FilterPerception(_perception);
+
+    // GATE 5: team decisions rewrite every Directive.
+    _teamPlay.Decide(view, _roster);
+
+    for (auto& [guid, state] : _roster)
+    {
+        Player* bot = ObjectAccessor::FindPlayer(guid);
+        if (!bot || !bot->IsInWorld())
+            continue;
+
+        // Gate-1 regression drill: the orbit carrot overrides the planner.
+        if (state.order.orbiting)
+            ThinkOrbit(bot, state.order);
+        else
+            state.order.move = _movePlanner.Plan(bot, state, view);        // GATE 3
+
+        state.order.cast = _castPlanner.Plan(bot, state, view, _log);      // GATE 2
+
+        // Choke point OUT: difficulty may delay/perturb/veto (identity now).
+        _difficulty.FilterOrders(getMSTime(), guid, state.order, _log);
+
+        if (bot->IsAlive())
+        {
+            _moveExec.Execute(bot, state.order, _log);
+            _castExec.Execute(bot, state.order, _log);                     // GATE 2
+        }
+    }
+}
+
+// The carrot leads the bot around the ring from its ACTUAL bearing, so the
+// circle is emergent and self-correcting: knockbacks, roots and collisions
+// change where the bot is, never where the ring is.
+void ArenaBrain::ThinkOrbit(Player* bot, BotOrder& order) const
+{
+    float cx = order.orbitCentre.GetPositionX();
+    float cy = order.orbitCentre.GetPositionY();
+    float ang = bot->GetExactDist2d(cx, cy) < 0.5f
+        ? bot->GetOrientation()
+        : std::atan2(bot->GetPositionY() - cy, bot->GetPositionX() - cx);
+    float leadRad = std::clamp(order.orbitLead / order.orbitRadius, 0.3f, 1.6f);
+
+    order.move.active = true;
+    order.move.dest.Relocate(
+        cx + order.orbitRadius * std::cos(ang + leadRad),
+        cy + order.orbitRadius * std::sin(ang + leadRad),
+        order.orbitCentre.GetPositionZ());
+}
+
+bool ArenaBrain::Adopt(Player* bot, ChatHandler* handler)
+{
+    if (!bot)
+        return false;
+
+    auto [itr, fresh] = _roster.try_emplace(bot->GetGUID());
+    if (!fresh)
+    {
+        if (handler)
+            handler->PSendSysMessage("ArenaBrain: {} is already controlled.", bot->GetName());
+        return false;
+    }
+
+    LOG_INFO("arenabots", "brain[{}]: adopt {} ({})", _matchId, bot->GetName(), bot->GetGUID().ToString());
+    LogReadBack(bot, itr->second.order, "adopt", handler);
+    return true;
+}
+
+bool ArenaBrain::Release(ObjectGuid guid, ChatHandler* handler)
+{
+    auto itr = _roster.find(guid);
+    if (itr == _roster.end())
+        return false;
+
+    if (Player* bot = ObjectAccessor::FindPlayer(guid))
+    {
+        bot->GetMotionMaster()->Clear();
+        bot->GetMotionMaster()->MoveIdle();
+
+        LOG_INFO("arenabots", "brain[{}]: release {} ({})", _matchId, bot->GetName(), guid.ToString());
+        if (handler)
+            handler->PSendSysMessage("ArenaBrain: released {}.", bot->GetName());
+    }
+    else
+    {
+        LOG_INFO("arenabots", "brain[{}]: release {} (offline)", _matchId, guid.ToString());
+        if (handler)
+            handler->PSendSysMessage("ArenaBrain: released {} (offline).", guid.ToString());
+    }
+
+    _roster.erase(itr);
+    return true;
+}
+
+void ArenaBrain::StartOrbit(float radius, float leadYards, ChatHandler* handler)
+{
+    if (_roster.empty())
+    {
+        if (handler)
+            handler->SendSysMessage("ArenaBrain: no controlled bots — `.arenabots enable` one first.");
+        return;
+    }
+
+    for (auto& [guid, state] : _roster)
+    {
+        Player* bot = ObjectAccessor::FindPlayer(guid);
+        if (!bot || !bot->IsInWorld())
+            continue;
+
+        BotOrder& order = state.order;
+        order.orbiting = true;
+        order.orbitCentre.Relocate(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+        order.orbitRadius = radius;
+        order.orbitLead = leadYards;
+        order.everIssued = false;
+        order.ordersIssued = 0;
+        order.reasserts = 0;
+
+        LOG_INFO("arenabots", "brain[{}]: orbit-start {} radius={:.1f} lead={:.1f}y centre=({:.1f}, {:.1f}, {:.1f})",
+            _matchId, bot->GetName(), radius, leadYards,
+            order.orbitCentre.GetPositionX(), order.orbitCentre.GetPositionY(), order.orbitCentre.GetPositionZ());
+        LogReadBack(bot, order, "orbit-start", handler);
+    }
+}
+
+void ArenaBrain::StopOrbit(ChatHandler* handler)
+{
+    for (auto& [guid, state] : _roster)
+    {
+        BotOrder& order = state.order;
+        if (!order.orbiting && !order.move.active)
+            continue;
+
+        order.orbiting = false;
+        order.move.active = false;
+        order.everIssued = false;
+
+        if (Player* bot = ObjectAccessor::FindPlayer(guid))
+        {
+            bot->GetMotionMaster()->Clear();
+            bot->GetMotionMaster()->MoveIdle();
+            LOG_INFO("arenabots", "brain[{}]: orbit-stop {} after {} orders, {} reasserts",
+                _matchId, bot->GetName(), order.ordersIssued, order.reasserts);
+            if (handler)
+                handler->PSendSysMessage("ArenaBrain: stopped {} ({} orders, {} reasserts).",
+                    bot->GetName(), order.ordersIssued, order.reasserts);
+        }
+    }
+}
+
+void ArenaBrain::ReportStatus(ChatHandler* handler)
+{
+    if (handler)
+        handler->PSendSysMessage("ArenaBrain[{}]: tick={}ms controlled={}", _matchId, _tickMs, _roster.size());
+
+    LOG_INFO("arenabots", "brain[{}]: status tick={}ms controlled={}", _matchId, _tickMs, _roster.size());
+
+    for (auto& [guid, state] : _roster)
+    {
+        if (Player* bot = ObjectAccessor::FindPlayer(guid))
+            LogReadBack(bot, state.order, "status", handler);
+        else if (handler)
+            handler->PSendSysMessage("READBACK[status] bot={} OFFLINE", guid.ToString());
+    }
+}
+
+// The runtime read-back header (design §6.1): config claims are hypotheses
+// until a log proves them. Every state change prints what is ACTUALLY
+// running — motion generator per slot, position, tick — never what we
+// believe we configured.
+void ArenaBrain::LogReadBack(Player* bot, BotOrder const& order, char const* context, ChatHandler* handler)
+{
+    MotionMaster* mm = bot->GetMotionMaster();
+    std::string line = Acore::StringFormat(
+        "READBACK[{}] bot={} guid={} map={} pos=({:.1f}, {:.1f}, {:.1f}) tick={}ms mmtop={} slots(idle/active/controlled)={}/{}/{} orbiting={} orders={} reasserts={}",
+        context, bot->GetName(), bot->GetGUID().ToString(), bot->GetMapId(),
+        bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), _tickMs,
+        uint32(mm->GetCurrentMovementGeneratorType()),
+        uint32(mm->GetMotionSlotType(MOTION_SLOT_IDLE)),
+        uint32(mm->GetMotionSlotType(MOTION_SLOT_ACTIVE)),
+        uint32(mm->GetMotionSlotType(MOTION_SLOT_CONTROLLED)),
+        order.orbiting, order.ordersIssued, order.reasserts);
+
+    LOG_INFO("arenabots", "{}", line);
+    if (handler)
+        handler->SendSysMessage(line);
+}
+
+} // namespace Arenabots

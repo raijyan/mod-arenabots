@@ -2,7 +2,7 @@
  * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license: https://github.com/azerothcore/azerothcore-wotlk/blob/master/LICENSE-AGPL3
  */
 
-#include "ArenaBotsBrain.h"
+#include "ArenaBotsBrainMgr.h"
 #include "ArenaBotsDrill.h"
 
 #include "Chat.h"
@@ -25,12 +25,12 @@ public:
 
     void OnAfterConfigLoad(bool /*reload*/) override
     {
-        sArenaBrain->LoadConfig();
+        sArenaBrainMgr->LoadConfig();
     }
 
     void OnUpdate(uint32 diff) override
     {
-        sArenaBrain->Update(diff);
+        sArenaBrainMgr->Update(diff);
     }
 };
 
@@ -72,7 +72,7 @@ public:
             return true;
         }
 
-        sArenaBrain->Enable(target->GetConnectedPlayer(), handler);
+        sArenaBrainMgr->DrillBrain()->Adopt(target->GetConnectedPlayer(), handler);
         return true;
     }
 
@@ -87,7 +87,7 @@ public:
             return true;
         }
 
-        if (!sArenaBrain->Disable(target->GetGUID(), handler))
+        if (!sArenaBrainMgr->DrillBrain()->Release(target->GetGUID(), handler))
             handler->PSendSysMessage("ArenaBrain: {} is not controlled.", target->GetName());
 
         return true;
@@ -103,19 +103,19 @@ public:
         float r = std::clamp(radius.value_or(10.0f), 2.0f, 40.0f);
         float lead = std::clamp(leadYards.value_or(8.0f), 3.0f, 15.0f);
 
-        sArenaBrain->StartOrbit(r, lead, handler);
+        sArenaBrainMgr->DrillBrain()->StartOrbit(r, lead, handler);
         return true;
     }
 
     static bool HandleStopCommand(ChatHandler* handler)
     {
-        sArenaBrain->StopOrbit(handler);
+        sArenaBrainMgr->DrillBrain()->StopOrbit(handler);
         return true;
     }
 
     static bool HandleStatusCommand(ChatHandler* handler)
     {
-        sArenaBrain->ReportStatus(handler);
+        sArenaBrainMgr->DrillBrain()->ReportStatus(handler);
         return true;
     }
 };

@@ -1,0 +1,88 @@
+/*
+ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license: https://github.com/azerothcore/azerothcore-wotlk/blob/master/LICENSE-AGPL3
+ */
+
+#ifndef MOD_ARENABOTS_ARENABOTSPERCEPTION_H
+#define MOD_ARENABOTS_ARENABOTSPERCEPTION_H
+
+/*
+ * GATE 3 — the truth store. Perfect information, refreshed once per brain
+ * tick: unit tracks (position/velocity/health/cast), vmap ray sight, cover
+ * data access. RAYS ARE THE ONLY OCCUPIABILITY AUTHORITY on legacy maps —
+ * the navmesh runs through pillar footprints and ground-z returns the floor
+ * beneath models, so neither can reject a point inside stone
+ * (docs/arenabrain-design.md §4a).
+ *
+ * Planners never touch Perception directly: they receive a PerceptionView
+ * produced by DifficultyFilter::FilterPerception (identity pass-through
+ * until gate 6 — "cheat first, humanise later", §4d).
+ */
+
+#include "ArenaBotsDirectives.h"
+#include "ObjectGuid.h"
+#include "Position.h"
+
+#include <span>
+#include <vector>
+
+class Map;
+
+namespace Arenabots
+{
+
+class CooldownLedger;
+class DRTracker;
+struct CoverMap;
+
+struct UnitTrack
+{
+    ObjectGuid guid;
+    Position pos;
+    Position velocity;          // yards/sec, measured across ticks
+    float healthPct = 1.0f;
+    uint32 castingSpell = 0;
+    uint32 castEndsInMs = 0;
+    bool stealthed = false;
+};
+
+class Perception
+{
+public:
+    void Refresh(Map* map, Roster const& roster);
+
+    [[nodiscard]] std::span<UnitTrack const> Enemies() const { return _enemies; }
+    [[nodiscard]] std::span<UnitTrack const> Allies() const { return _allies; }
+
+    // vmap sight ray between two eye-height points.
+    [[nodiscard]] bool RayLoS(Position const& a, Position const& b) const;
+
+    // A candidate is occupiable only if approach rays reach it AND it is
+    // visible to the mover's own eye (findings 155/157/160 — stone interiors
+    // read "dark" to naive scoring and become attractors).
+    [[nodiscard]] bool RayOccupiable(Position const& eye, Position const& p) const;
+
+    [[nodiscard]] CoverMap const* Cover() const { return _cover; }
+
+private:
+    std::vector<UnitTrack> _enemies;
+    std::vector<UnitTrack> _allies;
+    CoverMap const* _cover = nullptr;
+    Map* _map = nullptr;
+};
+
+// What the planners are allowed to see, produced by the difficulty filter.
+// Identity pass-through now (truth pointer); gate 6 substitutes delayed /
+// degraded copies and the team-capability limits.
+struct PerceptionView
+{
+    Perception const* truth = nullptr;
+
+    // Capability limits owned by the difficulty filter, read by TeamPlay
+    // (the one sanctioned way knobs reach decisions):
+    uint8 ccChainDepth = 255;
+    uint8 stratagemTier = 255;
+};
+
+} // namespace Arenabots
+
+#endif // MOD_ARENABOTS_ARENABOTSPERCEPTION_H

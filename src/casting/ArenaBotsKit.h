@@ -1,0 +1,86 @@
+/*
+ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license: https://github.com/azerothcore/azerothcore-wotlk/blob/master/LICENSE-AGPL3
+ */
+
+#ifndef MOD_ARENABOTS_ARENABOTSKIT_H
+#define MOD_ARENABOTS_ARENABOTSKIT_H
+
+/*
+ * GATE 2 — the casting kit declaration format (PQR/Honorbuddy structure,
+ * docs/arenabrain-design.md §4b). A kit is ONE static table per class/spec;
+ * priority = table order; every ability is exactly one entry, so nothing can
+ * be silently unwired. A Condition returns nullptr when usable, else the
+ * why-not reason string ("cd:8.2s", "dr:fear", "locked:holy") — the
+ * CAST-PICK log line (what fired + why everything above it didn't) falls
+ * out of the data for free.
+ *
+ * Kits self-register from their .cpp in casting/kits/ (one file per
+ * class/spec; 10 classes = 10 files — the old attempt's trigger/action
+ * sprawl is explicitly rejected). The source material is docs/wotlk-*-
+ * gladiator-guide.md: §3 kit buckets are the entry pool, §5 escalation
+ * ladders and §4 weave/DR/mana rules are the conditions.
+ */
+
+#include "ArenaBotsDirectives.h"
+#include "ArenaBotsPerception.h"
+
+#include <span>
+
+class Player;
+
+namespace Arenabots
+{
+
+struct KitContext
+{
+    Player* self = nullptr;
+    PerceptionView const* view = nullptr;
+    Directive const* directive = nullptr;
+};
+
+// nullptr => usable; else the blocking reason for the CAST-PICK log.
+using Condition = char const* (*)(KitContext const&);
+using TargetSel = ObjectGuid (*)(KitContext const&);
+
+enum KitFlags : uint8
+{
+    KIT_ALLOW_WHILE_STUNNED = 0x01,     // EMFH-class: must pass the lost-control gate (design doc §7)
+    KIT_PBAOE_SCAN_BOTH_SLOTS = 0x02,   // self-anchored hostile AoE: immunity scan on BOTH target slots
+    KIT_ALLOW_MOVING = 0x04
+};
+
+struct KitEntry
+{
+    char const* name;
+    uint32 spellId;
+    Condition usable;
+    TargetSel target;
+    uint8 flags;
+};
+
+struct Kit
+{
+    char const* name = "";
+    std::span<KitEntry const> entries;
+};
+
+// Registry — kits self-register at static init; lookup by core class/spec ids.
+void RegisterKit(uint8 cls, uint8 spec, Kit kit);
+Kit const* KitFor(uint8 cls, uint8 spec);
+
+struct KitRegistrar
+{
+    KitRegistrar(uint8 cls, uint8 spec, Kit kit) { RegisterKit(cls, spec, kit); }
+};
+
+// GATE 2+: the shared condition-helper library (defined in
+// ArenaBotsCastPlanner.cpp as kits start needing them):
+//   char const* OffCooldown(KitContext const&, uint32 spellId);
+//   char const* DROpen(KitContext const&, uint8 drGroup);
+//   char const* HealSchoolOpen(KitContext const&);            // offensive filler causes a heal-school lockout
+//   char const* PBAoEImmunityScan(KitContext const&);         // both target slots + Fear Ward (finding 132/132b)
+//   uint32      PredictedTimeToDie(ObjectGuid, KitContext const&);   // defensives fire on TTD, not hp% panic
+
+} // namespace Arenabots
+
+#endif // MOD_ARENABOTS_ARENABOTSKIT_H
