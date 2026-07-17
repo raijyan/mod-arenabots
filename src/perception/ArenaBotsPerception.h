@@ -47,7 +47,8 @@ struct UnitTrack
     float runSpeed = 7.0f;
     float healthPct = 1.0f;
     bool alive = true;
-    bool ccd = false;           // feared/stunned/confused — cannot pursue or act
+    bool ccd = false;           // feared/stunned/confused — cannot pursue or act right now
+    uint32 ccdRemainingMs = 0;  // the CC clock: longest fear/stun/confuse aura remaining
     bool stealthed = false;
 };
 

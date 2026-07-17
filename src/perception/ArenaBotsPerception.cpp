@@ -8,8 +8,11 @@
 #include "Map.h"
 #include "MapCollisionData.h"
 #include "Player.h"
+#include "SpellAuraEffects.h"
+#include "SpellAuras.h"
 #include "Timer.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace Arenabots
@@ -59,6 +62,17 @@ void Perception::Refresh(Map* map, Roster const& /*roster*/)
         track.alive = player->IsAlive();
         track.ccd = player->HasUnitState(UNIT_STATE_LOST_CONTROL);
         track.stealthed = player->HasStealthAura();
+
+        // The CC clock (perfect info first — gate 6 degrades): the longest
+        // remaining loss-of-control aura. Planners answer "where must I be
+        // when this breaks", not "is he harmless right now".
+        if (track.ccd)
+        {
+            for (AuraType type : { SPELL_AURA_MOD_FEAR, SPELL_AURA_MOD_STUN, SPELL_AURA_MOD_CONFUSE })
+                for (AuraEffect const* effect : player->GetAuraEffectsByType(type))
+                    if (effect->GetBase()->GetDuration() > 0)
+                        track.ccdRemainingMs = std::max(track.ccdRemainingMs, uint32(effect->GetBase()->GetDuration()));
+        }
 
         auto hist = _history.find(track.guid);
         if (hist != _history.end() && nowMs > hist->second.timeMs)

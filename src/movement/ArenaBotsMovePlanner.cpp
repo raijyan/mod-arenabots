@@ -77,12 +77,20 @@ constexpr float DENIAL_WEIGHT_SEC = 2.5f;
 constexpr float DENIAL_LEAD_CAP_SEC = 1.0f;
 constexpr uint32 HUG_RING_SAMPLES = 12;
 
-// A CC'd chaser (feared/stunned) cannot pursue for a while: its pursuit
-// times are discounted by this much, its sightlines earn no denial, and it
-// cannot cut a transit. Field report: post-scream she ran TOWARD the last
-// unfeared chaser, because blocking the two harmlessly fleeing units still
-// paid full denial and their positions still dominated min-chaser-time.
-constexpr float CC_PURSUIT_DISCOUNT_SEC = 3.0f;
+// THE CC CLOCK (Mike's design direction): a CC'd chaser is not harmless,
+// it is harmless FOR ccdRemainingMs. Pursuit and cut times are release-
+// then-travel (remaining + path time from roughly where it stands), so a
+// long rotation started during a fear still answers for the units that
+// come back online mid-leg — "gathered them all up after the second fear"
+// was the boolean model planning as if feared units never return. Denial
+// ignores a CC'd unit's sightline only while its clock still has this much
+// left; a unit about to break already counts.
+constexpr uint32 DENIAL_CC_IGNORE_MS = 1500;
+
+// Gentle forward pull on the standing rotation direction: near-parity ties
+// along the ring otherwise read as "wiggle at the corner" instead of
+// banking more distance while a lone chaser wraps.
+constexpr float DIRECTION_TIEBREAK_SEC = 0.1f;
 
 // Direction hysteresis on the hugged ring (old paid-for rule, relearned:
 // near-equal spatial candidates need direction commitment): reversing the
@@ -264,8 +272,8 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
         uint32 blocked = 0;
         for (UnitTrack const& enemy : truth.OpponentsOf(state.team))
         {
-            if (!enemy.alive || enemy.ccd)      // a feared unit's sightline is worthless to block
-                continue;
+            if (!enemy.alive || enemy.ccdRemainingMs > DENIAL_CC_IGNORE_MS)
+                continue;                       // sightline worthless while its CC clock still runs
             ++total;
             Position const led(enemy.pos.GetPositionX() + enemy.vx * lead,
                                enemy.pos.GetPositionY() + enemy.vy * lead,
@@ -331,9 +339,14 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
                 // Reversing the standing rotation direction must pay for
                 // itself — near-ties otherwise shuttle her back and forth
                 // along the wall while the pack regroups on top of her.
+                // Continuing it earns a gentle pull, so parity ties extend
+                // the gap instead of wiggling at a corner.
                 if (coverState.ringDir != 0 && dTheta > DIRECTION_DEADZONE_RAD
                     && (dThetaSigned > 0.0f ? 1 : -1) != coverState.ringDir)
                     travel += REVERSAL_PENALTY_SEC;
+                else if (coverState.ringDir != 0 && dTheta > 0.05f
+                    && (dThetaSigned > 0.0f ? 1 : -1) == coverState.ringDir)
+                    travel -= DIRECTION_TIEBREAK_SEC;
 
                 // Arc exposure: samples along the wrap that a live chaser
                 // reaches genuinely FIRST are cuts — rotating into an
@@ -350,11 +363,13 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
 
                     for (UnitTrack const& enemy : truth.OpponentsOf(state.team))
                     {
-                        if (!enemy.alive || enemy.ccd)
+                        if (!enemy.alive)
                             continue;
                         float const dx2 = sx - enemy.pos.GetPositionX();
                         float const dy2 = sy - enemy.pos.GetPositionY();
-                        if (std::sqrt(dx2 * dx2 + dy2 * dy2) / std::max(enemy.runSpeed, 0.1f) < herTime - ARC_CUT_LEAD_SEC)
+                        float const cutTime = std::sqrt(dx2 * dx2 + dy2 * dy2) / std::max(enemy.runSpeed, 0.1f)
+                            + float(enemy.ccdRemainingMs) / float(IN_MILLISECONDS);
+                        if (cutTime < herTime - ARC_CUT_LEAD_SEC)
                         {
                             travel += dTheta / float(arcSamples) * ringRadius / botSpeed * EXPOSURE_WEIGHT;
                             break;
@@ -383,11 +398,13 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
 
                     for (UnitTrack const& enemy : truth.OpponentsOf(state.team))
                     {
-                        if (!enemy.alive || enemy.ccd)      // a feared unit cuts nothing
+                        if (!enemy.alive)
                             continue;
                         float const dx2 = sx - enemy.pos.GetPositionX();
                         float const dy2 = sy - enemy.pos.GetPositionY();
-                        if (std::sqrt(dx2 * dx2 + dy2 * dy2) / std::max(enemy.runSpeed, 0.1f) < herTime + EXPOSURE_MARGIN_SEC)
+                        float const cutTime = std::sqrt(dx2 * dx2 + dy2 * dy2) / std::max(enemy.runSpeed, 0.1f)
+                            + float(enemy.ccdRemainingMs) / float(IN_MILLISECONDS);
+                        if (cutTime < herTime + EXPOSURE_MARGIN_SEC)
                         {
                             exposedSeconds += legLen / float(samples) / botSpeed;
                             break;
@@ -403,9 +420,8 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
                 if (!enemy.alive)
                     continue;
 
-                float enemyTime = enemy.pos.GetExactDist2d(&hide) / std::max(enemy.runSpeed, 0.1f);
-                if (enemy.ccd)
-                    enemyTime += CC_PURSUIT_DISCOUNT_SEC;   // feared/stunned: cannot pursue for a while
+                float enemyTime = enemy.pos.GetExactDist2d(&hide) / std::max(enemy.runSpeed, 0.1f)
+                    + float(enemy.ccdRemainingMs) / float(IN_MILLISECONDS);      // release, THEN travel
 
                 // A chaser on this pillar's ring must WRAP to the candidate
                 // like she does — straight-line time through the stone
