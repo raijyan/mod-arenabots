@@ -100,6 +100,21 @@ constexpr uint32 DENIAL_CC_IGNORE_MS = 1500;
 constexpr float CROWD_HORIZON_SEC = 5.0f;
 constexpr float CROWD_WEIGHT = 0.5f;
 
+// FINDING A13 — "3 is worse than 2: accept the 2 to prevent the 3" (Mike).
+// Boxed on the ring (one glued, two wrapping in from opposite sides) she
+// PLANTED: every escape lane paid travel + exposure + the accepted
+// wrapper's crowding hinge, while the plant paid nothing until the box had
+// already closed — destination scoring cannot see that a candidate is a
+// COFFIN (build77's escape-arc lesson relearned). ONWARD MOBILITY prices
+// the future at the candidate: how long could she keep travelling the ring
+// from there before an enemy genuinely meets her (best of the two
+// directions, capped)? A breakout past the cheaper wrapper buys a long
+// clear arc behind him — that is what pays for the exposed pass — and when
+// both directions are closing only a pillar swap offers onward time, so
+// the term funds exactly the two honest exits.
+constexpr float ONWARD_HORIZON_SEC = 4.0f;
+constexpr float ONWARD_WEIGHT = 1.0f;
+
 // Gentle forward pull on the standing rotation direction: near-parity ties
 // along the ring otherwise read as "wiggle at the corner" instead of
 // banking more distance while a lone chaser wraps.
@@ -297,6 +312,51 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
         return total ? DENIAL_WEIGHT_SEC * float(blocked) / float(total) : 0.0f;
     };
 
+    // ONWARD MOBILITY (A13): seconds of ring travel available FROM the
+    // candidate before an enemy genuinely meets her, best of the two
+    // directions. Same cut semantics as arc exposure — release-then-travel,
+    // and the conga-follower (who arrives just after her everywhere by
+    // construction) counts nowhere. Pure distance arithmetic, no rays.
+    auto onwardFor = [&](CoverObject const& pillar, float bearing, float ringRadius, float herArrival) -> float
+    {
+        uint32 const maxSteps = uint32(float(M_PI) / ARC_SAMPLE_RAD);
+        float best = 0.0f;
+        for (int dir : { 1, -1 })
+        {
+            float open = ONWARD_HORIZON_SEC;
+            for (uint32 s = 1; s <= maxSteps; ++s)
+            {
+                float const ang = bearing + float(dir) * float(s) * ARC_SAMPLE_RAD;
+                float const sx = pillar.centre.GetPositionX() + std::cos(ang) * ringRadius;
+                float const sy = pillar.centre.GetPositionY() + std::sin(ang) * ringRadius;
+                float const herTime = herArrival + float(s) * ARC_SAMPLE_RAD * ringRadius / botSpeed;
+
+                bool cut = false;
+                for (UnitTrack const& enemy : truth.OpponentsOf(state.team))
+                {
+                    if (!enemy.alive)
+                        continue;
+                    float const dx2 = sx - enemy.pos.GetPositionX();
+                    float const dy2 = sy - enemy.pos.GetPositionY();
+                    float const cutTime = std::sqrt(dx2 * dx2 + dy2 * dy2) / std::max(enemy.runSpeed, 0.1f)
+                        + float(enemy.ccdRemainingMs) / float(IN_MILLISECONDS);
+                    if (cutTime < herTime - ARC_CUT_LEAD_SEC)
+                    {
+                        cut = true;
+                        break;
+                    }
+                }
+                if (cut)
+                {
+                    open = float(s - 1) * ARC_SAMPLE_RAD * ringRadius / botSpeed;
+                    break;
+                }
+            }
+            best = std::max(best, std::min(open, ONWARD_HORIZON_SEC));
+        }
+        return best;
+    };
+
     for (uint32 i = 0; i < cover->objects.size(); ++i)
     {
         CoverObject const& pillar = cover->objects[i];
@@ -337,6 +397,7 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
 
             // The sim's terms plus denial, all in seconds.
             float travel;
+            float rawArrival;       // un-penalised arrival time, feeds onward mobility
             float dThetaSigned = 0.0f;
             if (i == huggedIndex)
             {
@@ -348,6 +409,7 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
                 dThetaSigned = std::remainder(bearings[b] - botBearing, 2.0f * float(M_PI));
                 float const dTheta = std::fabs(dThetaSigned);
                 travel = dTheta * ringRadius / botSpeed;
+                rawArrival = travel;
 
                 // Reversing the standing rotation direction must pay for
                 // itself — near-ties otherwise shuttle her back and forth
@@ -394,6 +456,7 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
             {
                 float const legLen = bot->GetExactDist2d(&hide);
                 travel = legLen / botSpeed;
+                rawArrival = travel;
                 if (!truth.RayLoS(bot->GetPosition(), hide))
                     travel += (pillar.flatRadius * 2.0f) * 1.5f / botSpeed;  // sim: +BLOCK*1.5 detour when the straight run is blocked
 
@@ -462,7 +525,10 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
             if (minChaserTime < std::numeric_limits<float>::max())
                 crowdSum -= std::max(0.0f, CROWD_HORIZON_SEC - minChaserTime);
 
-            float const score = minChaserTime - travel + denialFor(hide, travel) - CROWD_WEIGHT * crowdSum;
+            float const onward = onwardFor(pillar, bearings[b], pillar.centre.GetExactDist2d(&hide), rawArrival);
+
+            float const score = minChaserTime - travel + denialFor(hide, travel) - CROWD_WEIGHT * crowdSum
+                + ONWARD_WEIGHT * onward;
             if (!candidates[i].found || score > candidates[i].score)
             {
                 candidates[i].found = true;
