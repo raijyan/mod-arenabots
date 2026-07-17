@@ -179,6 +179,19 @@ constexpr float CLOSER_FLIGHT_SEC = 0.75f;
 constexpr float INCUMBENT_BONUS_SEC = 0.3f;
 constexpr float INCUMBENT_RADIUS = 2.0f;
 
+// FINDING A21 — onward is mobility INSURANCE, priced by imminence. Seen
+// twice: she feared two out, then bolted off the pillar into the lone
+// far-side warrior's charge. Her hidden spot read as a near-coffin (his
+// 27y window paints most of a 7y ring wherever he has sight — A20a) and
+// the pair's parked crowding (A19a) nudged, while the EMPTY far pillar
+// offered +4 onward and no crowding — the gradient outbid the honestly
+// cut-priced transit. But nobody was coming: his pursuit time was ~3s
+// and static, denial full — the right play was to sit behind the stone
+// and mirror. Onward now scales with urgency = 1 − minChaser/horizon:
+// exits are funded exactly when someone is about to arrive (A13's
+// closing box, a charge window collapsing the min) and worth ~nothing
+// when she is safely dark.
+
 // FINDING A20 — two halves of one concept, "eat one, not two"
 // (fight-4-1784306276, t=2140-2245): (a) onward mobility ignored the
 // closers, so while A18's transit pricing fenced her escape arc off
@@ -711,8 +724,12 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
                 ? INCUMBENT_BONUS_SEC
                 : 0.0f;
 
+            // A21: exits are insurance — pay for them in proportion to how
+            // soon this candidate would actually need one.
+            float const urgency = std::clamp(1.0f - minChaserTime / ONWARD_HORIZON_SEC, 0.0f, 1.0f);
+
             float const score = minChaserTime - travel + denialFor(hide, travel) - CROWD_WEIGHT * crowdSum
-                + ONWARD_WEIGHT * onward + incumbency;
+                + ONWARD_WEIGHT * onward * urgency + incumbency;
             if (!candidates[i].found || score > candidates[i].score)
             {
                 candidates[i].found = true;
