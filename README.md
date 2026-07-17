@@ -37,6 +37,23 @@ bug, and no geometry work is permitted until the circle is clean.
 .arenabots disable           # release the bot back to its own devices
 ```
 
+## The drill — the test bench for every gate
+
+`.arenabots drill [watch] <enemy1> [enemy2 ...] [with <ally1> ...]`
+
+Logs on the named bots (offline names are force-logged-in with ~16s of retry
+grace), conscripts them out of combat/death/taxi, forms both groups, and
+creates a **sealed private arena** around exactly those characters — no
+battlemaster, no matchmaker backfill. Without `watch` you play on the ally
+side; with `watch` both sides are bots and you spectate via the core
+spectator (`.spect spectate <name>`, `.spect leave`). Bracket comes from the
+larger side, so `2v3` runs as a 3v3 skirmish.
+
+```
+.arenabots drill Peflydis Benellis Indifosh with Katalina Priestie
+.arenabots drill watch Indifosh with Priestie
+```
+
 **Finding A1** (first live run): an unconditional per-tick `MovePoint` restarts
 the client movement spline every tick and renders as a constant stutter-step.
 Orders are therefore *verified* every tick and *reasserted on deviation*: the
@@ -64,6 +81,10 @@ All commands are `SEC_GAMEMASTER`. Per-order logging is `LOG_DEBUG` on the
 
 Drop into `modules/` of the AzerothCore playerbots fork and re-run CMake.
 No SQL, no core edits required by this module.
+
+**Requires mod-playerbots** in the same build: the drill uses its hook layer
+(forced bot login, bot identification, the world-thread operation queue) —
+and nothing above it. The brain itself has no playerbots dependency.
 
 ## Docs
 

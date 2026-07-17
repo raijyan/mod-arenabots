@@ -3,6 +3,7 @@
  */
 
 #include "ArenaBotsBrain.h"
+#include "ArenaBotsDrill.h"
 
 #include "Chat.h"
 #include "ChatCommand.h"
@@ -44,11 +45,12 @@ public:
         // player account, and GM-gated commands read as "does not exist".
         static ChatCommandTable arenabotsCommandTable =
         {
-            { "enable",  HandleEnableCommand,  SEC_PLAYER, Console::No },
-            { "disable", HandleDisableCommand, SEC_PLAYER, Console::No },
-            { "orbit",   HandleOrbitCommand,   SEC_PLAYER, Console::No },
-            { "stop",    HandleStopCommand,    SEC_PLAYER, Console::No },
-            { "status",  HandleStatusCommand,  SEC_PLAYER, Console::No },
+            { "enable",  HandleEnableCommand,          SEC_PLAYER, Console::No },
+            { "disable", HandleDisableCommand,         SEC_PLAYER, Console::No },
+            { "orbit",   HandleOrbitCommand,           SEC_PLAYER, Console::No },
+            { "stop",    HandleStopCommand,            SEC_PLAYER, Console::No },
+            { "status",  HandleStatusCommand,          SEC_PLAYER, Console::No },
+            { "drill",   Arenabots::HandleDrillCommand, SEC_PLAYER, Console::No },
         };
 
         static ChatCommandTable commandTable =
