@@ -179,6 +179,21 @@ constexpr float CLOSER_FLIGHT_SEC = 0.75f;
 constexpr float INCUMBENT_BONUS_SEC = 0.3f;
 constexpr float INCUMBENT_RADIUS = 2.0f;
 
+// FINDING A22 — the CONTACT HINGE: A12 exempted the min enemy from
+// crowding, and nothing else priced imminent contact beyond its linear
+// time value — so "contact in 0.05s, no effort" scored EQUAL to "contact
+// perpetually deferred at walking cost" (a ring rotation's min equals its
+// travel by construction: he wraps as she wraps). The walker who just
+// strolled into melee while she stood at a re-planned merry-go-round she
+// was refusing to ride (fight-3-1784307913, t=2040-2120: Benellis walks
+// 9y→0y, she plants 7 seconds, pair parked 30y away) lost to incumbency's
+// +0.3. Being about to be hit is bad BEYOND its seconds: the nearest
+// threat's time now pays a hinge below this horizon, which restores the
+// orbit gradient everywhere — and cornered states pay it uniformly, so
+// A13/A20 exit ordering is unchanged.
+constexpr float CONTACT_HORIZON_SEC = 1.5f;
+constexpr float CONTACT_WEIGHT = 1.0f;
+
 // FINDING A21 — onward is mobility INSURANCE, priced by imminence. Seen
 // twice: she feared two out, then bolted off the pillar into the lone
 // far-side warrior's charge. Her hidden spot read as a near-coffin (his
@@ -729,7 +744,8 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
             float const urgency = std::clamp(1.0f - minChaserTime / ONWARD_HORIZON_SEC, 0.0f, 1.0f);
 
             float const score = minChaserTime - travel + denialFor(hide, travel) - CROWD_WEIGHT * crowdSum
-                + ONWARD_WEIGHT * onward * urgency + incumbency;
+                + ONWARD_WEIGHT * onward * urgency + incumbency
+                - CONTACT_WEIGHT * std::max(0.0f, CONTACT_HORIZON_SEC - minChaserTime);
             if (!candidates[i].found || score > candidates[i].score)
             {
                 candidates[i].found = true;
