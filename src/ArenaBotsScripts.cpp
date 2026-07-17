@@ -6,6 +6,7 @@
 #include "ArenaBotsDrill.h"
 
 #include "AllBattlegroundScript.h"
+#include "ArenaScript.h"
 #include "Chat.h"
 #include "ChatCommand.h"
 #include "CommandScript.h"
@@ -36,21 +37,32 @@ public:
 };
 
 // The match lifecycle rides these hooks (design doc §6.2 — every toggle is
-// scoped to the match, never server-wide): gates open → hard AI handoff;
-// end AND destroy both route to the same idempotent teardown so an arena
-// that ends abnormally still resumes its bots.
+// scoped to the match, never server-wide). FINDING A2: arenas NEVER fire
+// AllBattlegroundScript::OnBattlegroundStart — Battleground::_ProcessJoin
+// branches to sScriptMgr->OnArenaStart (ArenaScript) for arenas and only
+// calls OnBattlegroundStart in the non-arena else-branch. The first concept
+// run sailed through with playerbots still driving because of exactly this
+// silent gap. End AND destroy are unconditional for all battleground types
+// and both route to the same idempotent teardown, so an arena that ends
+// abnormally still resumes its bots.
+class ArenaBotsArenaScript : public ArenaScript
+{
+public:
+    ArenaBotsArenaScript() : ArenaScript("ArenaBotsArenaScript", {
+        ARENAHOOK_ON_ARENA_START }) { }
+
+    void OnArenaStart(Battleground* bg) override
+    {
+        sArenaBrainMgr->OnArenaStart(bg);
+    }
+};
+
 class ArenaBotsBattlegroundScript : public AllBattlegroundScript
 {
 public:
     ArenaBotsBattlegroundScript() : AllBattlegroundScript("ArenaBotsBattlegroundScript", {
-        ALLBATTLEGROUNDHOOK_ON_BATTLEGROUND_START,
         ALLBATTLEGROUNDHOOK_ON_BATTLEGROUND_END,
         ALLBATTLEGROUNDHOOK_ON_BATTLEGROUND_DESTROY }) { }
-
-    void OnBattlegroundStart(Battleground* bg) override
-    {
-        sArenaBrainMgr->OnArenaStart(bg);
-    }
 
     void OnBattlegroundEnd(Battleground* bg, TeamId /*winnerTeamId*/) override
     {
@@ -152,6 +164,7 @@ public:
 void AddSC_arenabots()
 {
     new ArenaBotsWorldScript();
+    new ArenaBotsArenaScript();
     new ArenaBotsBattlegroundScript();
     new arenabots_commandscript();
 }

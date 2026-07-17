@@ -90,7 +90,13 @@ void BrainMgr::OnArenaStart(Battleground* bg)
 
     auto pend = _pending.find(bg->GetInstanceID());
     if (pend == _pending.end())
+    {
+        // Every arena start leaves a trace — a silently-missed handoff must
+        // never again read as "playerbots was still active" with no log.
+        LOG_INFO("arenabots", "brainmgr: arena instance {} started with no pending drill ({} pending) — playerbots keeps it",
+            bg->GetInstanceID(), _pending.size());
         return;
+    }
 
     auto brain = std::make_unique<ArenaBrain>(bg->GetInstanceID());
     brain->SetTickMs(_tickMs);
