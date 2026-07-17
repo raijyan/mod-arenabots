@@ -179,6 +179,21 @@ constexpr float CLOSER_FLIGHT_SEC = 0.75f;
 constexpr float INCUMBENT_BONUS_SEC = 0.3f;
 constexpr float INCUMBENT_RADIUS = 2.0f;
 
+// FINDING A20 — two halves of one concept, "eat one, not two"
+// (fight-4-1784306276, t=2140-2245): (a) onward mobility ignored the
+// closers, so while A18's transit pricing fenced her escape arc off
+// (Peflydis's window to the west), onward still promised "you can leave
+// later" — she held a hidden spot on denial + hysteresis while Indifosh
+// wrapped 100° to glue range, and when later came every exit cost the
+// same charge anyway. Onward now uses the same closer-cut rule as
+// transit: a position whose exits are all windowed reads as a coffin
+// WHILE there is still time to pick the cheapest one. (b) Cut detection
+// was binary per sample, so a lane crossing TWO windows priced the same
+// as a lane crossing one — the score could not express the least-bad
+// exit. Exposure now scales with cutter count (capped): when every route
+// is bad, the one-charge route beats the two-charge route arithmetically.
+constexpr uint32 CUTTER_COUNT_CAP = 3;
+
 // Gentle forward pull on the standing rotation direction: near-parity ties
 // along the ring otherwise read as "wiggle at the corner" instead of
 // banking more distance while a lone chaser wraps.
@@ -437,12 +452,26 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
                 {
                     if (!enemy.alive)
                         continue;
-                    float const cutTime = enemyTravelTo(enemy, pillar, sx, sy)
-                        + float(enemy.ccdRemainingMs) / float(IN_MILLISECONDS);
-                    if (cutTime < herTime - ARC_CUT_LEAD_SEC)
+                    float const ccdSec = float(enemy.ccdRemainingMs) / float(IN_MILLISECONDS);
+                    if (enemyTravelTo(enemy, pillar, sx, sy) + ccdSec < herTime - ARC_CUT_LEAD_SEC)
                     {
                         cut = true;
                         break;
+                    }
+
+                    // A20a: onward uses the same closer rule as transit —
+                    // "you can leave later" must not promise a lane the
+                    // charge pricing has already fenced off.
+                    if (enemy.closerReady && ccdSec + CLOSER_FLIGHT_SEC < herTime - ARC_CUT_LEAD_SEC)
+                    {
+                        float const wdx = sx - enemy.pos.GetPositionX();
+                        float const wdy = sy - enemy.pos.GetPositionY();
+                        if (wdx * wdx + wdy * wdy <= CLOSER_REACH * CLOSER_REACH
+                            && truth.RayLoS(Position(sx, sy, pillar.centre.GetPositionZ()), enemy.pos))
+                        {
+                            cut = true;
+                            break;
+                        }
                     }
                 }
                 if (cut)
@@ -537,34 +566,35 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
                     float const stepSec = dTheta / float(arcSamples) * ringRadius / botSpeed;
                     Position const sample(sx, sy, pillar.centre.GetPositionZ());
 
-                    bool cutHere = false;
+                    uint32 cutters = 0;
                     uint32 seen = 0;
                     for (UnitTrack const& enemy : truth.OpponentsOf(state.team))
                     {
                         if (!enemy.alive)
                             continue;
                         float const ccdSec = float(enemy.ccdRemainingMs) / float(IN_MILLISECONDS);
-                        if (!cutHere && enemyTravelTo(enemy, pillar, sx, sy) + ccdSec < herTime - ARC_CUT_LEAD_SEC)
-                            cutHere = true;
+                        bool cutter = enemyTravelTo(enemy, pillar, sx, sy) + ccdSec < herTime - ARC_CUT_LEAD_SEC;
 
                         // A18: a sample inside an armed closer's window that
                         // he can SEE is a cut — no anchor exemption here,
                         // flight reach is avoidable exposure by definition.
-                        bool const inWindow = enemy.closerReady
+                        // A20b: cutters COUNT — eat-one beats eat-two.
+                        bool const inWindow = !cutter && enemy.closerReady
                             && sample.GetExactDist2d(&enemy.pos) <= CLOSER_REACH
                             && ccdSec + CLOSER_FLIGHT_SEC < herTime - ARC_CUT_LEAD_SEC;
                         bool const wantSight = enemy.guid != nearest->guid && ccdSec <= herTime;
-                        if ((inWindow && !cutHere) || wantSight)
+                        if (inWindow || wantSight)
                         {
                             bool const sees = truth.RayLoS(sample, enemy.pos);
                             if (inWindow && sees)
-                                cutHere = true;
+                                cutter = true;
                             if (wantSight && sees)
                                 ++seen;
                         }
+                        if (cutter)
+                            ++cutters;
                     }
-                    if (cutHere)
-                        travel += stepSec * EXPOSURE_WEIGHT;
+                    travel += stepSec * float(std::min(cutters, CUTTER_COUNT_CAP)) * EXPOSURE_WEIGHT;
                     travel += stepSec * float(seen) * SIGHT_WEIGHT;
                 }
             }
@@ -591,7 +621,7 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
                     float const stepSec = legLen / float(samples) / botSpeed;
                     Position const sample(sx, sy, bot->GetPositionZ());
 
-                    bool cutHere = false;
+                    uint32 cutters = 0;
                     for (UnitTrack const& enemy : truth.OpponentsOf(state.team))
                     {
                         if (!enemy.alive)
@@ -600,26 +630,26 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
                         float const dx2 = sx - enemy.pos.GetPositionX();
                         float const dy2 = sy - enemy.pos.GetPositionY();
                         float const enemyDist = std::sqrt(dx2 * dx2 + dy2 * dy2);
-                        if (!cutHere
-                            && enemyDist / std::max(enemy.runSpeed, 0.1f) + ccdSec
-                                < herTime + EXPOSURE_MARGIN_SEC)
-                            cutHere = true;
+                        bool cutter = enemyDist / std::max(enemy.runSpeed, 0.1f) + ccdSec
+                            < herTime + EXPOSURE_MARGIN_SEC;
 
                         // A18: window + LoS = the closer cuts this sample.
-                        bool const inWindow = enemy.closerReady && enemyDist <= CLOSER_REACH
+                        // A20b: cutters COUNT — eat-one beats eat-two.
+                        bool const inWindow = !cutter && enemy.closerReady && enemyDist <= CLOSER_REACH
                             && ccdSec + CLOSER_FLIGHT_SEC < herTime + EXPOSURE_MARGIN_SEC;
                         bool const wantSight = enemy.guid != nearest->guid && ccdSec <= herTime;
-                        if ((inWindow && !cutHere) || wantSight)
+                        if (inWindow || wantSight)
                         {
                             bool const sees = truth.RayLoS(sample, enemy.pos);
                             if (inWindow && sees)
-                                cutHere = true;
+                                cutter = true;
                             if (wantSight && sees)
                                 seenSeconds += stepSec;
                         }
+                        if (cutter)
+                            ++cutters;
                     }
-                    if (cutHere)
-                        exposedSeconds += stepSec;
+                    exposedSeconds += stepSec * float(std::min(cutters, CUTTER_COUNT_CAP));
                 }
                 travel += exposedSeconds * EXPOSURE_WEIGHT + seenSeconds * SIGHT_WEIGHT;
             }
