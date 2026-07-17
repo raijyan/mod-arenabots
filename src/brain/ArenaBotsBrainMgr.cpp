@@ -15,6 +15,7 @@
 #include "StringFormat.h"
 
 #include <algorithm>
+#include <array>
 #include <utility>
 
 namespace Arenabots
@@ -108,8 +109,17 @@ void BrainMgr::OnArenaStart(Battleground* bg)
 
     std::string notes = Acore::StringFormat("drill map={} instance={}", bg->GetMapId(), bg->GetInstanceID());
 
+    // Chasers mix the sim's three hunter brains in listed order — the pincer
+    // emerges from the mix, not from coordination code.
+    static constexpr std::array<std::pair<ChaseStyle, char const*>, 3> CHASE_STYLES = { {
+        { ChaseStyle::DIRECT,    "direct" },
+        { ChaseStyle::INTERCEPT, "intercept" },
+        { ChaseStyle::LEAD,      "lead" },
+    } };
+
     auto adoptSide = [&](std::vector<ObjectGuid> const& guids, Objective objective, ObjectGuid focus, char const* role)
     {
+        uint32 slot = 0;
         for (ObjectGuid guid : guids)
         {
             Player* bot = ObjectAccessor::FindPlayer(guid);
@@ -120,12 +130,18 @@ void BrainMgr::OnArenaStart(Battleground* bg)
                 continue;
             }
 
+            auto const& [style, styleName] = CHASE_STYLES[slot++ % CHASE_STYLES.size()];
+
             Bridge::SuspendPlayerbotAi(bot);
             bot->GetMotionMaster()->Clear();
             bot->GetMotionMaster()->MoveIdle();
             brain->Adopt(bot);
-            brain->AssignRole(guid, objective, focus, bot->GetBgTeamId());
-            notes += Acore::StringFormat(" {}={}", role, bot->GetName());
+            brain->AssignRole(guid, objective, focus, bot->GetBgTeamId(),
+                objective == Objective::KILL ? style : ChaseStyle::DIRECT);
+            if (objective == Objective::KILL)
+                notes += Acore::StringFormat(" {}={}[{}]", role, bot->GetName(), styleName);
+            else
+                notes += Acore::StringFormat(" {}={}", role, bot->GetName());
         }
     };
 

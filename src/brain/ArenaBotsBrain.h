@@ -55,7 +55,8 @@ public:
 
     // Match lifecycle (BrainMgr): fix a bot's standing directive + side. The
     // drill sets roles once; TeamPlay stays a no-op until gate 5.
-    void AssignRole(ObjectGuid guid, Objective objective, ObjectGuid focus, TeamId team);
+    void AssignRole(ObjectGuid guid, Objective objective, ObjectGuid focus, TeamId team,
+                    ChaseStyle chaseStyle = ChaseStyle::DIRECT);
     [[nodiscard]] std::vector<ObjectGuid> ControlledGuids() const;
 
     // The per-match replay recorder (doctrine §6: numbers, not vibes).

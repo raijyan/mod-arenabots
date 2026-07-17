@@ -204,7 +204,7 @@ bool ArenaBrain::Release(ObjectGuid guid, ChatHandler* handler)
     return true;
 }
 
-void ArenaBrain::AssignRole(ObjectGuid guid, Objective objective, ObjectGuid focus, TeamId team)
+void ArenaBrain::AssignRole(ObjectGuid guid, Objective objective, ObjectGuid focus, TeamId team, ChaseStyle chaseStyle)
 {
     auto itr = _roster.find(guid);
     if (itr == _roster.end())
@@ -213,14 +213,15 @@ void ArenaBrain::AssignRole(ObjectGuid guid, Objective objective, ObjectGuid foc
     BotState& state = itr->second;
     state.directive.objective = objective;
     state.directive.focus = focus;
+    state.directive.chaseStyle = chaseStyle;
     state.team = team;
 
     // Fresh physical bookkeeping: the first planner order issues clean and
     // reasserts count from the handoff, not from whatever came before.
     state.order = BotOrder();
 
-    LOG_INFO("arenabots", "brain[{}]: role {} -> objective={} focus={} team={}",
-        _matchId, guid.ToString(), uint32(objective), focus.ToString(), uint32(team));
+    LOG_INFO("arenabots", "brain[{}]: role {} -> objective={} style={} focus={} team={}",
+        _matchId, guid.ToString(), uint32(objective), uint32(chaseStyle), focus.ToString(), uint32(team));
 }
 
 std::vector<ObjectGuid> ArenaBrain::ControlledGuids() const

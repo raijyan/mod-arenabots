@@ -46,11 +46,21 @@ enum class Objective : uint8
     ESCAPE      // personal survival overrides the plan
 };
 
+// How a KILL-objective chaser pursues — the reference sim's three hunter
+// brains (yellow/green/purple). The pincer emerges from mixing styles.
+enum class ChaseStyle : uint8
+{
+    DIRECT,     // order = target's position, every tick
+    INTERCEPT,  // camp the runner's INTENDED hide point (perfect info)
+    LEAD        // lead the target's velocity, lead shrinking to zero up close
+};
+
 // Team layer → one bot, recomputed per tick (GATE 5).
 struct Directive
 {
     Objective objective = Objective::HOLD;
     MatchPhase phase = MatchPhase::GATES;
+    ChaseStyle chaseStyle = ChaseStyle::DIRECT;
     ObjectGuid focus;           // kill target (or heal target for healers)
     ObjectGuid ccAssignment;    // victim this bot should CC, if any
     uint8 ccDrSchool = 0;       // DR group the planned CC belongs to

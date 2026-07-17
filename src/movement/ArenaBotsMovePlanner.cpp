@@ -9,6 +9,7 @@
 #include "Map.h"
 #include "Player.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <vector>
@@ -90,8 +91,12 @@ MoveOrder MovePlanner::Plan(Player* bot, BotState const& state, PerceptionView c
     }
 }
 
-// The whole chaser (sim: yellow — order = blue.pos every tick).
-MoveOrder MovePlanner::PlanChase(Player* /*bot*/, BotState const& state, Perception const& truth)
+// The chasers — the sim's three hunter brains. DIRECT = yellow (order =
+// blue.pos every tick). INTERCEPT = green (camp blue's intended hiding
+// spot; the brain knows the runner's planned dest — perfect information).
+// LEAD = purple (lead the velocity, the lead shrinking to zero at close
+// range so it actually converges).
+MoveOrder MovePlanner::PlanChase(Player* bot, BotState const& state, Perception const& truth)
 {
     UnitTrack const* target = truth.Track(state.directive.focus);
     if (!target || !target->alive)
@@ -100,6 +105,30 @@ MoveOrder MovePlanner::PlanChase(Player* /*bot*/, BotState const& state, Percept
     MoveOrder order;
     order.active = true;
     order.dest = target->pos;
+
+    switch (state.directive.chaseStyle)
+    {
+        case ChaseStyle::DIRECT:
+            break;
+        case ChaseStyle::INTERCEPT:
+        {
+            auto itr = _plannedDest.find(state.directive.focus);
+            if (itr != _plannedDest.end())
+                order.dest = itr->second;
+            break;
+        }
+        case ChaseStyle::LEAD:
+        {
+            // Sim purple: lead = clamp((d - 100px) / 200px, 0, 1) of one
+            // second's velocity — in yards: dead zone 10y, full lead at 30y.
+            float const d = bot->GetExactDist2d(&target->pos);
+            float const lead = std::clamp((d - 10.0f) / 20.0f, 0.0f, 1.0f);
+            order.dest.Relocate(target->pos.GetPositionX() + target->vx * lead,
+                                target->pos.GetPositionY() + target->vy * lead,
+                                target->pos.GetPositionZ());
+            break;
+        }
+    }
     return order;
 }
 
@@ -283,6 +312,7 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
     best.active = true;
     best.dest = candidates[chosen].hide;
     best.reasonTag = chosen + 1;
+    _plannedDest[bot->GetGUID()] = best.dest;
     return best;
 }
 
@@ -307,6 +337,7 @@ MoveOrder MovePlanner::PlanKeepAway(Player* bot, Position const& threat)
     order.dest.Relocate(bot->GetPositionX() + dx * KEEP_AWAY_LEG,
                         bot->GetPositionY() + dy * KEEP_AWAY_LEG,
                         bot->GetPositionZ());
+    _plannedDest[bot->GetGUID()] = order.dest;
     return order;
 }
 

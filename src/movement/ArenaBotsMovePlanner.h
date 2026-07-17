@@ -60,6 +60,11 @@ private:
 
     std::unordered_map<ObjectGuid, CoverState> _cover;
     std::unordered_set<ObjectGuid> _warnedNoCover;
+
+    // Last ordered destination per HIDE bot (previous tick at worst) — the
+    // INTERCEPT chase style camps its focus target's intended hide point,
+    // the sim's green hunter with the brain's perfect information.
+    std::unordered_map<ObjectGuid, Position> _plannedDest;
 };
 
 } // namespace Arenabots
