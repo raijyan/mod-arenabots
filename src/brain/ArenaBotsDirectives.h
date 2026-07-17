@@ -82,6 +82,38 @@ struct CastOrder
     uint32 spellId = 0;
     ObjectGuid target;
     uint16 kitEntry = 0;        // index into the kit that picked it (for CAST-PICK logs)
+
+    // GATE 5 abort path: ONE-SHOT, consumed by the executor on the
+    // interrupt — never part of the re-verified standing state, or the
+    // idempotent re-check would re-interrupt every tick including the
+    // replacement cast.
+    bool abortCurrent = false;
+};
+
+// GATE 5.4 — the time-budget handshake, movement's side: MovePlanner
+// writes every tick (same tick the engine reads). All clocks are
+// release-then-travel with the closer-flight collapse (A11/A18) — the
+// same arithmetic the hide scorer prices candidates with.
+struct MoveBudget
+{
+    static constexpr float FREE_SEC = 3600.0f;      // no computed threat window (HOLD / defaulted)
+
+    float stayWindowSec = FREE_SEC;     // stand still NOW -> first contact in N sec, at the CURRENT pos
+    float destWindowSec = FREE_SEC;     // the same clock at the ordered dest, on arrival
+    float repositionGainSec = 0.0f;     // best stay-window within ~1 GCD of movement, minus stayWindowSec
+    uint32 computedMs = 0;              // 0 = defaulted, never computed — the log must not lie
+};
+
+// The engine's side, read by MovePlanner NEXT tick (one-tick lag, 50ms —
+// below every relevant clock): "the winning line still needs holdSec of
+// stillness, worth valueSec in score-seconds over its best moving
+// alternative". Movement's argmax — not a veto — decides.
+struct CastBid
+{
+    bool active = false;
+    float holdSec = 0.0f;
+    float valueSec = 0.0f;
+    uint32 spellId = 0;
 };
 
 // Everything the brain holds per bot: the standing orders plus the physical-
@@ -112,6 +144,10 @@ struct BotState
     Directive directive;
     BotOrder order;
     TeamId team = TEAM_NEUTRAL;     // arena side; opponents = the other team's tracks
+
+    // GATE 5.4 handshake state (see MoveBudget/CastBid above).
+    MoveBudget budget;
+    CastBid castBid;
 };
 
 using Roster = std::unordered_map<ObjectGuid, BotState>;

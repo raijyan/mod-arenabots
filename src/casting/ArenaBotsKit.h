@@ -47,6 +47,7 @@ struct KitContext
     Player* self = nullptr;
     PerceptionView const* view = nullptr;
     Directive const* directive = nullptr;
+    MoveBudget const* budget = nullptr;     // gate 5.4: movement's exported stay-window (same tick)
     TeamId team = TEAM_NEUTRAL;
     uint32 spellId = 0;         // entry's spellId resolved to the bot's highest known rank
 

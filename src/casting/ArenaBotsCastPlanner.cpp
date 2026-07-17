@@ -125,6 +125,7 @@ CastOrder CastPlanner::Plan(Player* bot, BotState const& state, PerceptionView c
     ctx.self = bot;
     ctx.view = &view;
     ctx.directive = &state.directive;
+    ctx.budget = &state.budget;
     ctx.team = state.team;
     ctx.book = BookFor(bot);
 

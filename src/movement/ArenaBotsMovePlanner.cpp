@@ -5,9 +5,11 @@
 #include "ArenaBotsMovePlanner.h"
 
 #include "ArenaBotsCoverData.h"
+#include "ArenaBotsScoreUnits.h"
 #include "Log.h"
 #include "Map.h"
 #include "Player.h"
+#include "Timer.h"
 
 #include <algorithm>
 #include <cmath>
@@ -252,6 +254,10 @@ constexpr uint32 CUTTER_COUNT_CAP = 3;
 // banking more distance while a lone chaser wraps.
 constexpr float DIRECTION_TIEBREAK_SEC = 0.1f;
 
+// GATE 5.4 — the reposition-gain probe horizon: "what could one GCD of
+// movement buy" is measured over candidates reachable in about a global.
+constexpr float REPOSITION_LEG_SEC = 1.5f;
+
 // Direction hysteresis on the hugged ring (old paid-for rule, relearned:
 // near-equal spatial candidates need direction commitment): reversing the
 // current rotation direction costs this much. Kills the back-and-forth
@@ -288,10 +294,37 @@ Position HidePointAt(Perception const& truth, CoverObject const& pillar, float b
 }
 }
 
-MoveOrder MovePlanner::Plan(Player* bot, BotState const& state, PerceptionView const& view)
+MoveOrder MovePlanner::Plan(Player* bot, BotState& state, PerceptionView const& view)
 {
     if (!view.truth)
         return {};
+
+    // GATE 5.4 budget export. Every ACTIVE path gets at least the cheap
+    // perception-derived contact clock (nearest enemy's release-then-
+    // travel time to the CURRENT position, closer-flight collapsed);
+    // PlanHide overwrites with the pillar-detour precise version. HOLD /
+    // unset objectives stay DEFAULTED (free-cast until the team layer
+    // exists to say otherwise) — computedMs = 0 keeps the log honest
+    // about which one the engine priced against.
+    state.budget = MoveBudget();
+    if (state.directive.objective == Objective::KILL || state.directive.objective == Objective::HIDE)
+    {
+        float contact = MoveBudget::FREE_SEC;
+        for (UnitTrack const& enemy : view.truth->OpponentsOf(state.team))
+        {
+            if (!enemy.alive)
+                continue;
+            float const ccdSec = float(enemy.ccdRemainingMs) / float(IN_MILLISECONDS);
+            float enemyTime = bot->GetExactDist2d(&enemy.pos) / std::max(enemy.runSpeed, 0.1f) + ccdSec;
+            if (enemy.closerReady && bot->GetExactDist2d(&enemy.pos) <= CLOSER_REACH
+                && view.truth->RayLoS(bot->GetPosition(), enemy.pos))
+                enemyTime = std::min(enemyTime, CLOSER_FLIGHT_SEC + ccdSec);
+            contact = std::min(contact, enemyTime);
+        }
+        state.budget.stayWindowSec = contact;
+        state.budget.destWindowSec = contact;
+        state.budget.computedMs = getMSTime();
+    }
 
     switch (state.directive.objective)
     {
@@ -346,7 +379,7 @@ MoveOrder MovePlanner::PlanChase(Player* bot, BotState const& state, Perception 
 }
 
 // The runner (sim: computeBlueTarget) — one hide point per pillar, scored.
-MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception const& truth)
+MoveOrder MovePlanner::PlanHide(Player* bot, BotState& state, Perception const& truth)
 {
     // The threat anchor is the nearest chaser that can actually act — a
     // feared unit sprinting past her must not steer the opposite-bearing.
@@ -416,11 +449,16 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
         Position hide;
         float score = -std::numeric_limits<float>::max();
         float dThetaSigned = 0.0f;      // hugged pillar only: signed ring arc to this candidate
+        float minChaser = 0.0f;         // gate 5.4: the candidate's threat window, exported as destWindowSec
     };
     std::vector<Candidate> candidates(cover->objects.size());
 
     float bestScore = -std::numeric_limits<float>::max();
     uint32 bestIndex = std::numeric_limits<uint32>::max();
+
+    // Gate 5.4: best stay-window reachable within ~1 GCD of movement —
+    // what a MOVE action would buy the engine (repositionGainSec).
+    float bestNearWindowSec = 0.0f;
 
     // DENIAL (the zoning term — old scorer lesson relearned live: a pure
     // time score is radial flight in disguise): reward candidates for every
@@ -765,19 +803,34 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
                 ? INCUMBENT_BONUS_SEC
                 : 0.0f;
 
+            // Gate 5.4: the cast-anchored incumbency (A19b mechanism, cast
+            // flavour) — while LAST tick's CastBid stands, staying put
+            // earns up to its value, capped so a collapsing threat window
+            // always outbids a heal-in-progress. Movement's argmax — not
+            // a veto — decides whether holding for the cast wins.
+            float const castHold = state.castBid.active
+                && bot->GetExactDist2d(&hide) <= INCUMBENT_RADIUS
+                ? std::min(state.castBid.valueSec, CAST_BID_HOLD_CAP_SEC)
+                : 0.0f;
+
             // A21: exits are insurance — pay for them in proportion to how
             // soon this candidate would actually need one.
             float const urgency = std::clamp(1.0f - minChaserTime / ONWARD_HORIZON_SEC, 0.0f, 1.0f);
 
             float const score = minChaserTime - travel + denialFor(hide, travel) - CROWD_WEIGHT * crowdSum
-                + ONWARD_WEIGHT * onward * urgency + incumbency
+                + ONWARD_WEIGHT * onward * urgency + incumbency + castHold
                 - CONTACT_WEIGHT * std::max(0.0f, CONTACT_HORIZON_SEC - minChaserTime);
+
+            if (rawArrival <= REPOSITION_LEG_SEC)
+                bestNearWindowSec = std::max(bestNearWindowSec, minChaserTime);
+
             if (!candidates[i].found || score > candidates[i].score)
             {
                 candidates[i].found = true;
                 candidates[i].hide = hide;
                 candidates[i].score = score;
                 candidates[i].dThetaSigned = dThetaSigned;
+                candidates[i].minChaser = minChaserTime;
             }
         }
 
@@ -838,6 +891,50 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
         coverState.ringDir = candidates[chosen].dThetaSigned > 0.0f ? 1 : -1;
     else if (chosen != huggedIndex)
         coverState.ringDir = 0;
+
+    // GATE 5.4 — the precise budget export: the candidate min-chaser
+    // arithmetic (release-then-travel, stone detour, ring wrap, closer
+    // flight) evaluated READ-ONLY at the current position. Not an argmax
+    // candidate — surfacing the number cannot shift a single order, which
+    // is what keeps the movement bench green by construction.
+    {
+        CoverObject const& anchor = cover->objects[huggedIndex != std::numeric_limits<uint32>::max()
+            ? huggedIndex : chosen];
+        float const px = bot->GetPositionX();
+        float const py = bot->GetPositionY();
+        float stayWindow = MoveBudget::FREE_SEC;
+        for (UnitTrack const& enemy : truth.OpponentsOf(state.team))
+        {
+            if (!enemy.alive)
+                continue;
+
+            float const ccdSec = float(enemy.ccdRemainingMs) / float(IN_MILLISECONDS);
+            float enemyTime = enemyTravelTo(enemy, anchor, px, py) + ccdSec;
+
+            if (enemy.closerReady && enemy.pos.GetExactDist2d(px, py) <= CLOSER_REACH
+                && truth.RayLoS(bot->GetPosition(), enemy.pos))
+                enemyTime = std::min(enemyTime, CLOSER_FLIGHT_SEC + ccdSec);
+
+            float const enemyCentreDist = enemy.pos.GetExactDist2d(&anchor.centre);
+            if (enemyCentreDist <= anchor.cornerRadius + HIDE_GAP + HUG_RANGE)
+            {
+                float const cx = anchor.centre.GetPositionX();
+                float const cy = anchor.centre.GetPositionY();
+                float const eTheta = std::fabs(std::remainder(
+                    std::atan2(py - cy, px - cx) - std::atan2(enemy.pos.GetPositionY() - cy,
+                        enemy.pos.GetPositionX() - cx), 2.0f * float(M_PI)));
+                float const enemyRing = std::max(enemyCentreDist, anchor.centre.GetExactDist2d(px, py));
+                enemyTime = std::max(enemyTime, eTheta * enemyRing / std::max(enemy.runSpeed, 0.1f));
+            }
+
+            stayWindow = std::min(stayWindow, enemyTime);
+        }
+
+        state.budget.stayWindowSec = stayWindow;
+        state.budget.destWindowSec = candidates[chosen].minChaser;
+        state.budget.repositionGainSec = std::max(0.0f, bestNearWindowSec - stayWindow);
+        state.budget.computedMs = getMSTime();
+    }
 
     MoveOrder best;
     best.active = true;

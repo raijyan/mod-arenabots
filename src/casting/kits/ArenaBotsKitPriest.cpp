@@ -31,8 +31,10 @@
 #include "ArenaBotsKit.h"
 
 #include "ArenaBotsAbilityBook.h"
+#include "ArenaBotsScoreUnits.h"
 #include "Player.h"
 #include "SharedDefines.h"
+#include "SpellInfo.h"
 
 namespace Arenabots
 {
@@ -48,30 +50,24 @@ namespace
     constexpr uint32 SPELL_RENEW_R1 = 139;
     constexpr uint32 SPELL_FLASH_HEAL_R1 = 2061;
 
-    // Hard casts happen only inside a paid-for safety window: every live
-    // threat far enough that the cast finishes before contact, or CC'd
-    // past the cast's end.
-    constexpr float SAFE_CAST_ENEMY_DIST = 15.0f;
-    constexpr uint32 SAFE_CAST_CC_MS = 2000;
-
     UnitTrack const* SelfTrack(KitContext const& ctx)
     {
         return ctx.view->truth ? ctx.view->truth->Track(ctx.self->GetGUID()) : nullptr;
     }
 
-    char const* SafeCastWindow(KitContext const& ctx)
+    // Gate 5.4: the local 15y/2s SafeCastWindow heuristic is DELETED —
+    // hard casts price against movement's exported stay-window (release-
+    // then-travel with the closer-flight collapse, the same clock the
+    // hide scorer runs on). A defaulted budget (computedMs == 0) reads
+    // free-cast, exactly the HOLD-objective contract.
+    char const* CastFitsWindow(KitContext const& ctx)
     {
-        Perception const* truth = ctx.view->truth;
-        if (!truth)
-            return "no-perception";
-        for (UnitTrack const& enemy : truth->OpponentsOf(ctx.team))
-        {
-            if (!enemy.alive || enemy.ccdRemainingMs >= SAFE_CAST_CC_MS)
-                continue;
-            if (ctx.self->GetExactDist2d(&enemy.pos) < SAFE_CAST_ENEMY_DIST)
-                return "unsafe";
-        }
-        return nullptr;
+        if (!ctx.budget || !ctx.spec)
+            return nullptr;
+        float const castSec = float(ctx.spec->info->CalcCastTime(ctx.self)) / 1000.0f;
+        if (castSec <= 0.0f)
+            return nullptr;
+        return ctx.budget->stayWindowSec >= castSec + CAST_SAFETY_MARGIN_SEC ? nullptr : "no-window";
     }
 
     // The sim's scare rule: fires only when it can hit TWO+ chasers at
@@ -132,7 +128,7 @@ namespace
             return reason;
         if (ctx.self->GetHealthPct() >= 75.0f)
             return "healthy";
-        return SafeCastWindow(ctx);
+        return CastFitsWindow(ctx);
     }
 
     ObjectGuid SelfTarget(KitContext const& ctx)

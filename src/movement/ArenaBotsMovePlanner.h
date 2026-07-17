@@ -41,11 +41,14 @@ namespace Arenabots
 class MovePlanner
 {
 public:
-    [[nodiscard]] MoveOrder Plan(Player* bot, BotState const& state, PerceptionView const& view);
+    // GATE 5.4: also writes state.budget (the exported stay-window — the
+    // engine's time-budget side of the handshake) and reads LAST tick's
+    // state.castBid as a cast-anchored incumbency inside the argmax.
+    [[nodiscard]] MoveOrder Plan(Player* bot, BotState& state, PerceptionView const& view);
 
 private:
     MoveOrder PlanChase(Player* bot, BotState const& state, Perception const& truth);
-    MoveOrder PlanHide(Player* bot, BotState const& state, Perception const& truth);
+    MoveOrder PlanHide(Player* bot, BotState& state, Perception const& truth);
     MoveOrder PlanKeepAway(Player* bot, Position const& threat);
 
     // Per-bot pillar commitment: a swap must win for a sustained run of
