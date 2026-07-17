@@ -25,4 +25,7 @@ namespace
     KitRegistrar const REGISTRAR{CLASS_ROGUE, 0 /*spec: sub*/, KIT};
 }
 
+// Static-lib anchor (finding A6) — see ArenaBotsKitPriestDisc.cpp.
+void AnchorKitRogueSub() { }
+
 } // namespace Arenabots

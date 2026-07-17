@@ -80,4 +80,9 @@ namespace
     KitRegistrar const REGISTRAR{ CLASS_PRIEST, 0 /*spec: disc*/, KIT };
 }
 
+// Static-lib anchor (finding A6): this TU contains only self-registering
+// statics; unreferenced objects are dropped from static libraries, which
+// silently unregisters the kit. CastPlanner.cpp references this symbol.
+void AnchorKitPriestDisc() { }
+
 } // namespace Arenabots

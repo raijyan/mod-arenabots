@@ -49,6 +49,26 @@ namespace
     }
 }
 
+// FINDING A6: kit TUs hold only self-registering statics, and the linker
+// drops unreferenced objects from a static library — which silently
+// unregisters every kit (the first live scream never fired: 3 chasers
+// stacked at 0y, no CAST-PICK in the log). Each kit file exports an anchor
+// and this referenced TU calls them, forcing the linker to keep them all.
+void AnchorKitPriestDisc();
+void AnchorKitRogueSub();
+namespace
+{
+    struct KitTuAnchors
+    {
+        KitTuAnchors()
+        {
+            AnchorKitPriestDisc();
+            AnchorKitRogueSub();
+        }
+    };
+    KitTuAnchors const KIT_TU_ANCHORS;
+}
+
 void RegisterKit(uint8 cls, uint8 spec, Kit kit)
 {
     Registry()[KitKey(cls, spec)] = kit;

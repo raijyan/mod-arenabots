@@ -278,9 +278,15 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
 
         for (uint32 b = 0; b < bearingCount; ++b)
         {
+            // Probe-built points are exterior BY CONSTRUCTION (the ray hit
+            // the stone from outside and stepped back off it), so no
+            // occupiability test — in particular NOT the own-eye rule: the
+            // whole point of the far ring is that she can't see it yet, and
+            // demanding visibility rejected exactly the "block the two"
+            // candidates and left her planted while the pack walked up
+            // (log fight-3-1784293427). RayOccupiable remains the gate for
+            // any future candidate that is not built from a surface probe.
             Position const hide = HidePointAt(truth, pillar, bearings[b]);
-            if (!truth.RayOccupiable(bot->GetPosition(), hide))
-                continue;
 
             // The sim's terms plus denial, all in seconds.
             float travel;
@@ -336,7 +342,26 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
             {
                 if (!enemy.alive)
                     continue;
-                minChaserTime = std::min(minChaserTime, enemy.pos.GetExactDist2d(&hide) / std::max(enemy.runSpeed, 0.1f));
+
+                float enemyTime = enemy.pos.GetExactDist2d(&hide) / std::max(enemy.runSpeed, 0.1f);
+
+                // A chaser on this pillar's ring must WRAP to the candidate
+                // like she does — straight-line time through the stone
+                // understated them by ~1s and biased the score against
+                // rotating away (the merry-go-round never won on paper).
+                float const enemyCentreDist = enemy.pos.GetExactDist2d(&pillar.centre);
+                if (enemyCentreDist <= pillar.cornerRadius + HIDE_GAP + HUG_RANGE)
+                {
+                    float const enemyBearing = std::atan2(enemy.pos.GetPositionY() - pillar.centre.GetPositionY(),
+                                                          enemy.pos.GetPositionX() - pillar.centre.GetPositionX());
+                    float eTheta = std::fabs(bearings[b] - enemyBearing);
+                    while (eTheta > float(M_PI))
+                        eTheta = std::fabs(eTheta - 2.0f * float(M_PI));
+                    float const enemyRing = std::max(enemyCentreDist, pillar.centre.GetExactDist2d(&hide));
+                    enemyTime = std::max(enemyTime, eTheta * enemyRing / std::max(enemy.runSpeed, 0.1f));
+                }
+
+                minChaserTime = std::min(minChaserTime, enemyTime);
             }
 
             float const score = minChaserTime - travel + denialFor(hide, travel);
