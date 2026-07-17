@@ -87,6 +87,19 @@ constexpr uint32 HUG_RING_SAMPLES = 12;
 // left; a unit about to break already counts.
 constexpr uint32 DENIAL_CC_IGNORE_MS = 1500;
 
+// FINDING A12 — the min mask. minChaserTime is "time until FIRST contact",
+// and with one chaser glued to her his small time IS the min at every
+// candidate, so the recovering feared pair never surfaced in the score:
+// planting 3y from two about-to-release units read the same as 40y away
+// (live: she gained the whole arena during the second fear, then walked
+// back and stood where both would charge her at release). CROWDING makes
+// every chaser beyond the first answer for the DESTINATION: each one whose
+// release-then-travel time to the candidate falls inside the horizon
+// charges the shortfall. As a clock winds down the charge grows, so she
+// moves off BEFORE the break — the first real deadline plan.
+constexpr float CROWD_HORIZON_SEC = 5.0f;
+constexpr float CROWD_WEIGHT = 0.5f;
+
 // Gentle forward pull on the standing rotation direction: near-parity ties
 // along the ring otherwise read as "wiggle at the corner" instead of
 // banking more distance while a lone chaser wraps.
@@ -415,6 +428,7 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
             }
 
             float minChaserTime = std::numeric_limits<float>::max();
+            float crowdSum = 0.0f;
             for (UnitTrack const& enemy : truth.OpponentsOf(state.team))
             {
                 if (!enemy.alive)
@@ -440,9 +454,15 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
                 }
 
                 minChaserTime = std::min(minChaserTime, enemyTime);
+                crowdSum += std::max(0.0f, CROWD_HORIZON_SEC - enemyTime);
             }
 
-            float const score = minChaserTime - travel + denialFor(hide, travel);
+            // The nearest threat is already the min itself — crowding
+            // charges only the OTHERS, so a lone chaser costs nothing extra.
+            if (minChaserTime < std::numeric_limits<float>::max())
+                crowdSum -= std::max(0.0f, CROWD_HORIZON_SEC - minChaserTime);
+
+            float const score = minChaserTime - travel + denialFor(hide, travel) - CROWD_WEIGHT * crowdSum;
             if (!candidates[i].found || score > candidates[i].score)
             {
                 candidates[i].found = true;
