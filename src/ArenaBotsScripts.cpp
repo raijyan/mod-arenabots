@@ -40,13 +40,15 @@ public:
 
     ChatCommandTable GetCommands() const override
     {
+        // SEC_PLAYER to match .playerbots — Mike drives everything from a
+        // player account, and GM-gated commands read as "does not exist".
         static ChatCommandTable arenabotsCommandTable =
         {
-            { "enable",  HandleEnableCommand,  SEC_GAMEMASTER, Console::No },
-            { "disable", HandleDisableCommand, SEC_GAMEMASTER, Console::No },
-            { "orbit",   HandleOrbitCommand,   SEC_GAMEMASTER, Console::No },
-            { "stop",    HandleStopCommand,    SEC_GAMEMASTER, Console::No },
-            { "status",  HandleStatusCommand,  SEC_GAMEMASTER, Console::No },
+            { "enable",  HandleEnableCommand,  SEC_PLAYER, Console::No },
+            { "disable", HandleDisableCommand, SEC_PLAYER, Console::No },
+            { "orbit",   HandleOrbitCommand,   SEC_PLAYER, Console::No },
+            { "stop",    HandleStopCommand,    SEC_PLAYER, Console::No },
+            { "status",  HandleStatusCommand,  SEC_PLAYER, Console::No },
         };
 
         static ChatCommandTable commandTable =
