@@ -2,7 +2,7 @@
  * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license: https://github.com/azerothcore/azerothcore-wotlk/blob/master/LICENSE-AGPL3
  */
 
-#include "ArenaBrain.h"
+#include "ArenaBotsBrain.h"
 
 #include "Chat.h"
 #include "ChatCommand.h"

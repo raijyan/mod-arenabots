@@ -2,8 +2,8 @@
  * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license: https://github.com/azerothcore/azerothcore-wotlk/blob/master/LICENSE-AGPL3
  */
 
-#ifndef MOD_ARENABOTS_ARENABRAIN_H
-#define MOD_ARENABOTS_ARENABRAIN_H
+#ifndef MOD_ARENABOTS_ARENABOTSBRAIN_H
+#define MOD_ARENABOTS_ARENABOTSBRAIN_H
 
 #include "ObjectGuid.h"
 #include "Position.h"
@@ -30,7 +30,15 @@ class Player;
  * arrives (`.arenabots enable` on arena entry), instancing per match — and
  * possibly ticking from the map update instead of the world update — is the
  * expected evolution.
+ *
+ * Everything lives in namespace Arenabots and file names carry the module
+ * prefix: all modules compile into one target with a shared include path,
+ * and mod-playerbots ships its own (legacy, post-mortem) ArenaBrain.h whose
+ * names must not collide with ours.
  */
+
+namespace Arenabots
+{
 
 // Distinctive point-move id so brain-issued moves are identifiable in logs.
 constexpr uint32 ARENABRAIN_MOVE_ORDER_ID = 0xB071;
@@ -79,6 +87,8 @@ private:
     std::unordered_map<ObjectGuid, BotOrder> _roster;
 };
 
-#define sArenaBrain ArenaBrain::instance()
+} // namespace Arenabots
 
-#endif // MOD_ARENABOTS_ARENABRAIN_H
+#define sArenaBrain Arenabots::ArenaBrain::instance()
+
+#endif // MOD_ARENABOTS_ARENABOTSBRAIN_H

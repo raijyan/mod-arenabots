@@ -2,7 +2,7 @@
  * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license: https://github.com/azerothcore/azerothcore-wotlk/blob/master/LICENSE-AGPL3
  */
 
-#include "ArenaBrain.h"
+#include "ArenaBotsBrain.h"
 
 #include "Chat.h"
 #include "Config.h"
@@ -20,6 +20,9 @@ namespace
 {
     constexpr float TWO_PI = 6.2831853f;
 }
+
+namespace Arenabots
+{
 
 ArenaBrain* ArenaBrain::instance()
 {
@@ -228,3 +231,5 @@ void ArenaBrain::LogReadBack(Player* bot, BotOrder const& order, char const* con
     if (handler)
         handler->SendSysMessage(line);
 }
+
+} // namespace Arenabots
