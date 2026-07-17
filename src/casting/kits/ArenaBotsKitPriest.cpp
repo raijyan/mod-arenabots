@@ -3,10 +3,18 @@
  */
 
 /*
- * Discipline priest kit. One live entry so far — Psychic Scream, the
- * reference sim's SCARE and the module's first ability (Mike, 2026-07-17).
- * Full kit lands at gate 5 from docs/wotlk-disc-priest-gladiator-guide.md
- * (§3 kit buckets, §5.1 escalation ladder, §4 weave/DR/mana rules).
+ * Priest kit — per CLASS, like every kit: entries gate themselves on the
+ * bot's actual spellbook (an unlearned rank resolves to "unknown" and is
+ * skipped), so talent abilities like Pain Suppression simply switch off on
+ * builds that lack them — the spellbook is the spec detector, at ability
+ * granularity. One live entry so far — Psychic Scream (baseline, all
+ * specs), the reference sim's SCARE and the module's first ability (Mike,
+ * 2026-07-17). Full kit lands at gate 5 from
+ * docs/wotlk-disc-priest-gladiator-guide.md (§3 kit buckets, §5.1
+ * escalation ladder, §4 weave/DR/mana rules) — the flagship build is
+ * disc, and the table's PRIORITY ORDER is tuned for it; a genuinely
+ * different ordering for another build is what the registry's reserved
+ * spec key is for, if ever needed.
  *
  * Paid-for kit facts that MUST be expressed as conditions here
  * (docs/arenabrain-design.md §7):
@@ -71,19 +79,19 @@ namespace
         return ctx.self->GetGUID();     // self-anchored PBAoE
     }
 
-    KitEntry const DISC[] =
+    KitEntry const PRIEST[] =
     {
         { "PsychicScream", 8122, &ScreamUsable, &ScreamTarget, KIT_PBAOE_SCAN_BOTH_SLOTS },
     };
 
-    Kit const KIT{ "disc-priest", DISC };
+    Kit const KIT{ "priest", PRIEST };
 }
 
 // Called from RegisterAllKits() (kits/ArenaBotsKits.cpp) — the explicit
 // registration chain that survives static-lib linking (finding A6).
-void RegisterKitPriestDisc()
+void RegisterKitPriest()
 {
-    RegisterKit(CLASS_PRIEST, 0 /*spec: disc*/, KIT);
+    RegisterKit(CLASS_PRIEST, 0, KIT);
 }
 
 } // namespace Arenabots

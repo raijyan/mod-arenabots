@@ -3,7 +3,10 @@
  */
 
 /*
- * GATE 5 — subtlety rogue kit. Source material:
+ * Rogue kit — per CLASS: entries gate on the bot's spellbook, so
+ * talent-granted tools (Shadow Dance, Shadowstep) switch off on builds
+ * that lack them. GATE 5 fills the table; flagship build = subtlety, and
+ * the priority order will be tuned for it. Source material:
  * docs/wotlk-sub-rogue-gladiator-guide.md and the rogue play tables in
  * docs/arena-stratagem-catalogue.md (Dance-sap, Step-kick CC denial, …).
  * Kit facts to express: stealth-only openers are castable in Shadow Dance;
@@ -21,14 +24,14 @@ namespace Arenabots
 namespace
 {
     // Empty registered stub until gate 5.
-    Kit const KIT{"sub-rogue", {}};
+    Kit const KIT{"rogue", {}};
 }
 
 // Called from RegisterAllKits() (kits/ArenaBotsKits.cpp) — the explicit
 // registration chain that survives static-lib linking (finding A6).
-void RegisterKitRogueSub()
+void RegisterKitRogue()
 {
-    RegisterKit(CLASS_ROGUE, 0 /*spec: sub*/, KIT);
+    RegisterKit(CLASS_ROGUE, 0, KIT);
 }
 
 } // namespace Arenabots
