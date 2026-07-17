@@ -133,6 +133,11 @@ def main():
         stay = her.get("stay", -1.0)
         if 0.0 <= stay < 1.0:
             fails.append(f"S2 DOOMED HARD CAST: t={t}, Flash Heal started with stay={stay:.1f}s")
+        # Finding B5 (the gates-open spam, caught by eye first): a hard
+        # heal at effectively full health is a wasted plant, whatever the
+        # window says.
+        if her.get("hp", 0.0) >= 0.95:
+            fails.append(f"S5 WASTED HEAL: t={t}, Flash Heal started at {100 * her.get('hp', 0):.0f}% hp")
         contact = next((ct for ct, _ in charges if t < ct <= t + int(FLASH_CAST_SEC * TICKS_PER_SEC)), None)
         if contact is not None:
             doomed += 1

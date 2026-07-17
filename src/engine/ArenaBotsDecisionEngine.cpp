@@ -265,6 +265,11 @@ void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* 
             if (foe.distToSelf < minR || foe.distToSelf > maxR || !foe.losToSelf)
                 continue;
 
+            // Finding B7: an interrupt on a target that isn't casting
+            // does literally nothing — never spend the kick cooldown on it.
+            if (spec.HasKind(EffectKind::Interrupt) && !foe.castingNow)
+                continue;
+
             cand.target = foe.guid;
             cand.foeIdx = foeIdx;
         }
@@ -343,8 +348,23 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
 
     // Consequences through the real pipelines. Values are read against the
     // LIVE world (damage/heal numbers do not drift inside a 3s horizon);
-    // the snapshot supplies every clock.
+    // the snapshot supplies every clock. Finding B6: a self-anchored
+    // hostile AoE projects against its FIRST in-radius victim — projected
+    // vs self, every hostile lane was skipped and the scream scored
+    // cc:+0.0 (it fired on kit-prior luck, not fear value).
     Unit* targetUnit = cand.foeIdx >= 0 ? ObjectAccessor::FindPlayer(cand.target) : bot;
+    if (spec.selfAnchoredAoE)
+        for (uint8 i = 0; i < snap.foeCount; ++i)
+        {
+            WorldSnapshot::Foe const& foe = snap.foes[i];
+            if (!foe.alive || !foe.losToSelf || foe.distToSelf > spec.aoeRadiusYd - PBAOE_MARGIN_YD)
+                continue;
+            Unit* victim = ObjectAccessor::FindPlayer(foe.guid);
+            if (!victim || victim->IsImmunedToSpell(spec.info, bot))
+                continue;   // per-victim immunity never vetoes the cast (132/132b)
+            targetUnit = victim;
+            break;
+        }
     Projection const proj = targetUnit ? Project(spec, bot, targetUnit) : Projection{};
     if (proj.veto)
     {
@@ -384,6 +404,12 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
                 terms.killProgress += KILL_HINGE_TTD_SEC - foeTtd;
         }
     }
+
+    // 3a. ccDenial, interrupt flavour (finding B7): kicking the cast in
+    // progress denies the lockout's actions plus the victim's wasted cast.
+    if (spec.HasKind(EffectKind::Interrupt) && cand.foeIdx >= 0
+        && snap.foes[cand.foeIdx].castingNow)
+        terms.ccDenial += INTERRUPT_DENY_VALUE_SEC;
 
     // 3. ccDenial — CC-seconds x victim threat imminence (DR-efficiency
     // arrives free via the projection's adjusted duration).
@@ -598,6 +624,7 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
         foe.ccSec = float(enemy.ccdRemainingMs) / 1000.0f;
         foe.kickReadySec = enemy.kickReadyInSec;
         foe.closerReadySec = enemy.closerReadyInSec;
+        foe.castingNow = enemy.castingNow;
         foe.losToSelf = truth.RayLoS(bot->GetPosition(), enemy.pos);
         if (Player* foePlayer = ObjectAccessor::FindPlayer(enemy.guid))
             foe.hp = float(foePlayer->GetHealth());
@@ -822,9 +849,30 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
     // actually serves — Bloodrage at the gates scored +0.04 of pure
     // kit-order prior and torched 60s of rage economy for nothing.
     // Cooldown-less postures (stance camping) stand on their own.
+    //
+    // Finding B5 (the gates-open Flash Heal spam): incumbency and the
+    // kit-order prior are TIE-BREAKS, never reasons — a cast line must
+    // carry real term value or the GCD stays empty. Ten full-health hard
+    // casts at the gates rode +0.02 of prior over MOVE's 0.00, planting
+    // her mid-sprint ("what's she doing?" — this).
     auto emittable = [&](PlanLine const& line)
     {
         Action const& first = line.acts[0];
+        if (first.kind == ActKind::CAST || first.kind == ActKind::PREP)
+        {
+            TermBreakdown real = line.terms;
+            real.incumbency = 0.0f;
+            if (Weighted(real, weights) <= REAL_VALUE_EPS_SEC)
+            {
+                // Cooldown-light postures may still camp (Battle Stance
+                // at the gates is deliberate zero-term posture).
+                AbilitySpec const* spec = SpecByResolved(*book, first.spellId);
+                bool const freePosture = first.kind == ActKind::PREP && spec
+                    && std::max(spec->info->RecoveryTime, spec->info->CategoryRecoveryTime) <= 1500;
+                if (!freePosture)
+                    return false;
+            }
+        }
         if (first.kind != ActKind::PREP)
             return true;
         AbilitySpec const* spec = SpecByResolved(*book, first.spellId);

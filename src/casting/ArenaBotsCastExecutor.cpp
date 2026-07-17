@@ -62,10 +62,17 @@ void CastExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
     // Cast-time spells interrupt on movement: plant first. The move
     // executor holds while UNIT_STATE_CASTING and forgives the resume, so
     // the stand-still lasts exactly the cast the planner's safety window
-    // budgeted for.
+    // budgeted for. The stop itself rides the same forgiveness channel —
+    // a first attempt can still fail SPELL_FAILED_MOVING (the movement
+    // flag outlives StopMoving within the tick) and without the flag the
+    // eaten leg was counted as an authority violation (finding B8: three
+    // runner reasserts, one per failed-then-retried hard cast).
     if (SpellInfo const* info = sSpellMgr->GetSpellInfo(order.cast.spellId))
         if (info->CalcCastTime() > 0)
+        {
             bot->StopMoving();
+            order.lostControl = true;
+        }
 
     SpellCastResult const result = bot->CastSpell(target, order.cast.spellId, false);
 

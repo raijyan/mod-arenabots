@@ -66,6 +66,8 @@ void Perception::Refresh(Map* map, Roster const& /*roster*/)
         track.alive = player->IsAlive();
         track.ccd = player->HasUnitState(UNIT_STATE_LOST_CONTROL);
         track.stealthed = player->HasStealthAura();
+        track.castingNow = player->HasUnitState(UNIT_STATE_CASTING)
+            && player->GetCurrentSpell(CURRENT_GENERIC_SPELL);
 
         // The CC clock (perfect info first — gate 6 degrades): the longest
         // remaining loss-of-control aura. Planners answer "where must I be

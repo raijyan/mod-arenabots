@@ -45,7 +45,7 @@ python3 tools/regression_hide_nearest.py <log> # movement must stay green
 | S2 doomed hard cast | no doomed casts | Flash Heal STARTED while the exported stay-window (<1.0s) could not fit it |
 | S3 ate the charge | correct abort | contact landed mid-hard-cast with no CAST-ABORT event between start and impact |
 | S4 charged into the scream | hold-for-Intercept | a closer landed and its caster was feared within 1s — depth-2 should have held for the break |
-| (S5 is reported, not failed) | GCD economy | hard-cast starts while kiting are S2's fail; instants-then-MOVE usage is a metric |
+| S5 wasted heal | GCD economy | a hard heal started at >=95% hp (finding B5's gates-open spam — tie-break priors are not reasons to cast) |
 
 Reported (compare against the baseline once frozen):
 

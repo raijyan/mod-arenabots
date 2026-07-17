@@ -51,6 +51,7 @@ struct WorldSnapshot
         float kickReadySec = 3600.0f;
         float closerReadySec = 3600.0f;
         float marchedSec = 0.0f;    // extrapolation budget spent
+        bool castingNow = false;    // build-time static (no completion modeling in-horizon)
     };
 
     float nowSec = 0.0f;

@@ -144,6 +144,17 @@ constexpr float MOVE_GAIN_WEIGHT = 0.5f;
 // incumbency: previous tick's first action holds ties (A19b).
 constexpr float INCUMBENT_LINE_BONUS_SEC = 0.3f;
 
+// Finding B5: a CAST/PREP line must clear this much REAL term value
+// (incumbency and kit prior zeroed) to be emitted — tie-breaks are not
+// reasons, and a full-health heal's -0.005 of mana noise is not a plan.
+constexpr float REAL_VALUE_EPS_SEC = 0.02f;
+
+// Finding B7: kicking a cast in progress is control denial — priced as
+// the lockout's action-denial plus the victim's wasted cast fraction.
+// The snapshot's castingNow is build-time static (no cast-completion
+// modeling inside the horizon — accepted v1 limit).
+constexpr float INTERRUPT_DENY_VALUE_SEC = 2.5f;
+
 // holdPayoff: idling a GCD is not free — the clock's unlock must beat it.
 constexpr float HOLD_IDLE_RATE = 0.1f;
 

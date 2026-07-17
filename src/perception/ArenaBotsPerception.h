@@ -50,6 +50,7 @@ struct UnitTrack
     bool alive = true;
     bool ccd = false;           // feared/stunned/confused — cannot pursue or act right now
     uint32 ccdRemainingMs = 0;  // the CC clock: longest fear/stun/confuse aura remaining
+    bool castingNow = false;    // a generic (hard) cast is in progress — the kick target signal
     bool stealthed = false;
     bool closerReady = false;   // a gap closer is armed: inside its window with LoS this
                                 // unit moves at flight time, not run time (derived from
