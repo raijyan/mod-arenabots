@@ -135,8 +135,19 @@ void ArenaBrain::Think()
             // sets the victim and swing timer.
             if (state.directive.objective == Objective::KILL && !bot->HasUnitState(UNIT_STATE_LOST_CONTROL))
                 if (Player* focus = ObjectAccessor::FindPlayer(state.directive.focus))
-                    if (focus->IsInWorld() && focus->IsAlive() && bot->GetVictim() != focus)
-                        bot->Attack(focus, true);
+                    if (focus->IsInWorld() && focus->IsAlive())
+                    {
+                        if (bot->GetVictim() != focus)
+                            bot->Attack(focus, true);
+
+                        // B9: a chaser HOLDING at reach no longer has the
+                        // spline steering his orientation — keep him faced
+                        // on the orbiting target or every auto whiffs the
+                        // arc check (the zero-damage jiggle's other half).
+                        if (!bot->HasUnitState(UNIT_STATE_CASTING) && bot->IsWithinMeleeRange(focus)
+                            && !bot->HasInArc(float(M_PI) * 0.5f, focus))
+                            bot->SetFacingToObject(focus);
+                    }
         }
 
         if (logging)

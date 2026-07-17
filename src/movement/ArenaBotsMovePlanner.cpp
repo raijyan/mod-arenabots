@@ -51,6 +51,18 @@ constexpr float RING_FALLBACKS[] = { 0.0f, 0.35f, -0.35f, 0.7f, -0.7f, 1.05f, -1
 // No cover data: plain keep-away runs this far dead away from the threat.
 constexpr float KEEP_AWAY_LEG = 15.0f;
 
+// FINDING B9 — the zero-damage jiggle: a chase order aimed at the
+// target's EXACT coordinates never lets the chaser stop (98% of glued
+// ticks at full run speed), the spline steers his facing through her
+// hitbox, and every auto whiffs the arc check — three warriors on her
+// head lost a damage race to one Renew. Real melee stops AT REACH and
+// faces: inside HOLD the order plants at the chaser's own feet; the
+// chase resumes only past RESUME (hysteresis, or the boundary flaps).
+// Both well inside the 8y closer minimum, so charge windows are
+// untouched. Facing upkeep lives in the brain's swing loop.
+constexpr float MELEE_HOLD_RANGE = 2.5f;
+constexpr float MELEE_RESUME_RANGE = 4.0f;
+
 // A pillar swap must be the argmax for this many consecutive ticks before
 // the order changes (300ms at the 50ms tick).
 constexpr uint8 SWAP_COMMIT_TICKS = 6;
@@ -351,6 +363,17 @@ MoveOrder MovePlanner::PlanChase(Player* bot, BotState const& state, Perception 
     MoveOrder order;
     order.active = true;
     order.dest = target->pos;
+
+    // B9: stand at reach and swing instead of dancing through the target.
+    float const dist = bot->GetExactDist2d(&target->pos);
+    bool const wasHolding = _meleeHold.contains(bot->GetGUID());
+    if (dist <= (wasHolding ? MELEE_RESUME_RANGE : MELEE_HOLD_RANGE))
+    {
+        _meleeHold.insert(bot->GetGUID());
+        order.dest = bot->GetPosition();
+        return order;
+    }
+    _meleeHold.erase(bot->GetGUID());
 
     switch (state.directive.chaseStyle)
     {

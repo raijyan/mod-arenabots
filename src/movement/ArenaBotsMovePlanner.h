@@ -65,6 +65,10 @@ private:
     std::unordered_map<ObjectGuid, CoverState> _cover;
     std::unordered_set<ObjectGuid> _warnedNoCover;
 
+    // B9: chasers holding at melee reach (hysteresis between the hold and
+    // resume radii so the boundary doesn't flap).
+    std::unordered_set<ObjectGuid> _meleeHold;
+
     // Last ordered destination per HIDE bot (previous tick at worst) — the
     // INTERCEPT chase style camps its focus target's intended hide point,
     // the sim's green hunter with the brain's perfect information.
