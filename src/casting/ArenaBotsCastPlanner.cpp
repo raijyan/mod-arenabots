@@ -30,23 +30,25 @@ namespace
     {
         return uint16(cls) << 8 | spec;
     }
+}
 
-    // Kits declare rank-1 ids; the bot casts the highest rank it knows.
-    uint32 HighestKnownRank(Player* bot, uint32 spellId)
-    {
-        SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
-        if (!info)
-            return 0;
-
-        SpellInfo const* rank = info->GetLastRankSpell();
-        if (!rank)
-            return bot->HasSpell(spellId) ? spellId : 0;
-
-        for (; rank; rank = rank->GetPrevRankSpell())
-            if (bot->HasSpell(rank->Id))
-                return rank->Id;
+// Kits declare rank-1 ids; the bot casts the highest rank it knows. Shared
+// with kit conditions that gate on a SIBLING ability's readiness (e.g. the
+// warrior's Battle Stance entry only fires FOR an off-cooldown Charge).
+uint32 HighestKnownRank(Player* bot, uint32 spellId)
+{
+    SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+    if (!info)
         return 0;
-    }
+
+    SpellInfo const* rank = info->GetLastRankSpell();
+    if (!rank)
+        return bot->HasSpell(spellId) ? spellId : 0;
+
+    for (; rank; rank = rank->GetPrevRankSpell())
+        if (bot->HasSpell(rank->Id))
+            return rank->Id;
+    return 0;
 }
 
 // FINDING A6: kit TUs hold only self-registering statics, and the linker
@@ -56,6 +58,7 @@ namespace
 // and this referenced TU calls them, forcing the linker to keep them all.
 void AnchorKitPriestDisc();
 void AnchorKitRogueSub();
+void AnchorKitWarrior();
 namespace
 {
     struct KitTuAnchors
@@ -64,6 +67,7 @@ namespace
         {
             AnchorKitPriestDisc();
             AnchorKitRogueSub();
+            AnchorKitWarrior();
         }
     };
     KitTuAnchors const KIT_TU_ANCHORS;

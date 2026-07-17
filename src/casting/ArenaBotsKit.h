@@ -78,6 +78,7 @@ struct KitRegistrar
 // The shared condition-helper library (defined in ArenaBotsCastPlanner.cpp,
 // grows as kits need them). Live:
 char const* OffCooldown(KitContext const& ctx);     // checks ctx.spellId; returns "cd:8.2s"
+uint32 HighestKnownRank(Player* bot, uint32 spellId);   // rank-1 id -> bot's best known rank (0 = unknown)
 // GATE 5:
 //   char const* DROpen(KitContext const&, uint8 drGroup);
 //   char const* HealSchoolOpen(KitContext const&);            // offensive filler causes a heal-school lockout
