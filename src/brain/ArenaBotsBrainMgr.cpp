@@ -199,8 +199,33 @@ uint32 BrainMgr::EndDrillMatches()
 
         if (bg && bg->GetStatus() != STATUS_WAIT_LEAVE)
         {
+            // Roster before EndBattleground — its end hook retires the brain.
+            std::vector<ObjectGuid> roster;
+            if (auto b = _brains.find(instanceId); b != _brains.end())
+                roster = b->second->ControlledGuids();
+
             LOG_INFO("arenabots", "brainmgr: endmatch — instance {} (status {}) ending in a draw", instanceId, uint32(bg->GetStatus()));
             bg->EndBattleground(TEAM_NEUTRAL);
+
+            // March the bots straight out. A drawn arena otherwise sits in
+            // WAIT_LEAVE for the 2-minute auto-remove, and the freshly
+            // resumed playerbots AI spends it brawling in the corpse of the
+            // match (field report: one died, "now they're stuck").
+            for (ObjectGuid guid : roster)
+            {
+                Player* bot = ObjectAccessor::FindPlayer(guid);
+                if (!bot || !bot->InBattleground())
+                    continue;
+
+                if (!bot->IsAlive())
+                {
+                    bot->ResurrectPlayer(1.0f);
+                    bot->SpawnCorpseBones();
+                }
+                bot->LeaveBattleground();
+                LOG_INFO("arenabots", "brainmgr: endmatch — marched {} out of instance {}", bot->GetName(), instanceId);
+            }
+
             ++ended;
             continue;
         }
