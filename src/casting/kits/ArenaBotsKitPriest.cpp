@@ -33,8 +33,6 @@
 #include "Player.h"
 #include "SharedDefines.h"
 
-#include <cstdio>
-
 namespace Arenabots
 {
 
@@ -49,10 +47,6 @@ namespace
     constexpr uint32 SPELL_RENEW_R1 = 139;
     constexpr uint32 SPELL_FLASH_HEAL_R1 = 2061;
     constexpr uint32 AURA_WEAKENED_SOUL = 6788;
-
-    // The death clock thresholds (Mike: scream value = seconds bought vs
-    // "if I don't get them off me RIGHT NOW I'm dead in seconds").
-    constexpr float PANIC_TTD_SEC = 4.0f;
 
     // Hard casts happen only inside a paid-for safety window: every live
     // threat far enough that the cast finishes before contact, or CC'd
@@ -116,33 +110,6 @@ namespace
         return ctx.self->GetGUID();     // self-anchored PBAoE
     }
 
-    // The panic clause (Mike's single-target scream, now with the metric it
-    // was waiting for): ONE victim is enough when the death clock says the
-    // melee on her kills her in seconds — the fear buys back exactly the
-    // seconds TTD says she lacks.
-    char const* ScreamPanicUsable(KitContext const& ctx)
-    {
-        if (char const* reason = OffCooldown(ctx))
-            return reason;
-
-        UnitTrack const* self = SelfTrack(ctx);
-        if (!self)
-            return "no-perception";
-        if (self->ttdSec >= PANIC_TTD_SEC)
-        {
-            static char reason[24];
-            std::snprintf(reason, sizeof(reason), "ttd:%.0fs", self->ttdSec > 999.0f ? 999.0f : self->ttdSec);
-            return reason;
-        }
-
-        Perception const* truth = ctx.view->truth;
-        for (UnitTrack const& enemy : truth->OpponentsOf(ctx.team))
-            if (enemy.alive && !enemy.ccd && ctx.self->GetExactDist2d(&enemy.pos) <= SCREAM_RADIUS
-                && truth->RayLoS(ctx.self->GetPosition(), enemy.pos))
-                return nullptr;
-        return "victims:0";
-    }
-
     char const* ShieldUsable(KitContext const& ctx)
     {
         if (char const* reason = OffCooldown(ctx))
@@ -183,16 +150,17 @@ namespace
         return ctx.self->GetGUID();
     }
 
-    // Scream stays on top (both entries — the un-pincer and the panic
-    // clause), then the instant mitigation, then the safety-window hard
-    // heal, then the ticking filler.
+    // Scream on top, then the instant mitigation, then the safety-window
+    // hard heal, then the ticking filler. Scream's TTD arithmetic (seconds
+    // bought vs seconds to live, per-target immunity, team context) is a
+    // future design pass — the metric is measured and logged, nothing
+    // consumes it yet.
     KitEntry const PRIEST[] =
     {
-        { "PsychicScream",      8122,               &ScreamUsable,      &ScreamTarget, KIT_PBAOE_SCAN_BOTH_SLOTS },
-        { "PsychicScreamPanic", 8122,               &ScreamPanicUsable, &ScreamTarget, KIT_PBAOE_SCAN_BOTH_SLOTS },
-        { "PowerWordShield",    SPELL_PW_SHIELD_R1, &ShieldUsable,      &SelfTarget,   0 },
-        { "FlashHeal",          SPELL_FLASH_HEAL_R1, &FlashHealUsable,  &SelfTarget,   0 },
-        { "Renew",              SPELL_RENEW_R1,     &RenewUsable,       &SelfTarget,   0 },
+        { "PsychicScream",   8122,                &ScreamUsable,    &ScreamTarget, KIT_PBAOE_SCAN_BOTH_SLOTS },
+        { "PowerWordShield", SPELL_PW_SHIELD_R1,  &ShieldUsable,    &SelfTarget,   0 },
+        { "FlashHeal",       SPELL_FLASH_HEAL_R1, &FlashHealUsable, &SelfTarget,   0 },
+        { "Renew",           SPELL_RENEW_R1,      &RenewUsable,     &SelfTarget,   0 },
     };
 
     Kit const KIT{ "priest", PRIEST };
