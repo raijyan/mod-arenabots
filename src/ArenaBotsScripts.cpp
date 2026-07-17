@@ -11,6 +11,7 @@
 #include "ChatCommand.h"
 #include "CommandScript.h"
 #include "Common.h"
+#include "Log.h"
 #include "Player.h"
 #include "WorldScript.h"
 
@@ -165,6 +166,7 @@ public:
     // the normal teardown (release bots, resume playerbots, close the log).
     static bool HandleEndMatchCommand(ChatHandler* handler)
     {
+        LOG_INFO("arenabots", "command: endmatch invoked");
         uint32 const ended = sArenaBrainMgr->EndDrillMatches();
         if (ended)
             handler->PSendSysMessage("ArenaBrain: ended {} drill match(es) in a draw — fight log closed.", ended);

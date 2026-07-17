@@ -45,8 +45,11 @@ struct BotTickRecord
     uint32 ordersIssued = 0;
     uint32 reasserts = 0;
 
-    // Runner truth metrics (server-side, cheap — a few rays per tick):
+    // Runner truth metrics (server-side, cheap — a few rays per tick).
+    // farthest matters vs 2+: "keep at least one of them away" is a bound
+    // on the farthest chaser, not the nearest.
     float nearestEnemyDist = -1.0f;
+    float farthestEnemyDist = -1.0f;
     uint32 enemiesWithLoS = 0;
     uint32 enemiesTotal = 0;
 };

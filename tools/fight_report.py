@@ -53,7 +53,9 @@ def main() -> int:
                         "first_broken_tick": None,
                         "settled_ticks": 0,
                         "settled_broken": 0,
+                        "partial_ticks": 0,
                         "dists": [],
+                        "far_dists": [],
                         "order_moves": 0,
                         "last_dest": None,
                         "orders": 0,
@@ -74,9 +76,14 @@ def main() -> int:
                     stats["max_enemies"] = max(stats["max_enemies"], enemies)
                     if nearest is not None and nearest >= 0 and enemies:
                         stats["dists"].append(nearest)
+                        farthest = bot.get("farthest", nearest)
+                        stats["far_dists"].append(farthest if farthest >= 0 else nearest)
                         if nearest <= MELEE_RANGE:
                             stats["melee_ticks"] += 1
-                        broken = bot.get("los", 0) == 0
+                        los = bot.get("los", 0)
+                        if los < enemies:
+                            stats["partial_ticks"] += 1
+                        broken = los == 0
                         if broken:
                             stats["los_broken_ticks"] += 1
                             if stats["first_broken_tick"] is None:
@@ -103,6 +110,11 @@ def main() -> int:
                      f"melee-uptime={melee_pct:.1f}% los-broken={broken_pct:.1f}%")
             if s["settled_ticks"]:
                 line += f" (settled: {100.0 * s['settled_broken'] / s['settled_ticks']:.1f}%)"
+            if s["max_enemies"] >= 2 and s["far_dists"]:
+                # vs 2+: "keep at least one of them away" bounds the FARTHEST
+                # chaser; ≥1-blocked counts ticks where some sightline broke.
+                line += (f" | farthest avg={sum(s['far_dists']) / len(s['far_dists']):.1f}yd "
+                         f"min={min(s['far_dists']):.1f}yd los>=1-blocked={100.0 * s['partial_ticks'] / n:.1f}%")
             # The hard guarantees only bind vs ONE chaser — "cut off vs 3"
             # is expected until gate-4 transit exposure lands.
             if s["obj"] == "H" and s["max_enemies"] == 1:

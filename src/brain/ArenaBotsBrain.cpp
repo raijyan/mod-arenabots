@@ -133,6 +133,8 @@ BotTickRecord ArenaBrain::MakeRecord(Player* bot, BotState const& state)
         float const d = bot->GetExactDist2d(&enemy.pos);
         if (rec.nearestEnemyDist < 0.0f || d < rec.nearestEnemyDist)
             rec.nearestEnemyDist = d;
+        if (d > rec.farthestEnemyDist)
+            rec.farthestEnemyDist = d;
         if (_perception.RayLoS(bot->GetPosition(), enemy.pos))
             ++rec.enemiesWithLoS;
     }

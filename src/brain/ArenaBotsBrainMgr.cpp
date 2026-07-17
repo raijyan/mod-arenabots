@@ -164,19 +164,47 @@ void BrainMgr::OnArenaEnd(Battleground* bg)
 
 uint32 BrainMgr::EndDrillMatches()
 {
-    // EndBattleground fires OnBattlegroundEnd synchronously, which mutates
-    // _brains/_matchTypes — walk a copy.
+    // EndBattleground / LeaveBattleground fire our end hooks synchronously,
+    // which mutate _brains/_matchTypes — walk copies.
     std::vector<std::pair<uint32, uint32>> live(_matchTypes.begin(), _matchTypes.end());
+    LOG_INFO("arenabots", "brainmgr: endmatch — {} tracked match(es), {} live brain(s)", live.size(), _brains.size());
 
     uint32 ended = 0;
     for (auto const& [instanceId, typeId] : live)
     {
         Battleground* bg = sBattlegroundMgr->GetBattleground(instanceId, BattlegroundTypeId(typeId));
-        if (!bg || bg->GetStatus() == STATUS_WAIT_LEAVE)
-            continue;
+        if (!bg)
+        {
+            // Typed lookup missed — search every type before giving up.
+            bg = sBattlegroundMgr->GetBattleground(instanceId, BATTLEGROUND_TYPE_NONE);
+            LOG_INFO("arenabots", "brainmgr: endmatch — typed lookup (type {}) missed instance {}, TYPE_NONE {}",
+                typeId, instanceId, bg ? "found it" : "missed too");
+        }
 
-        LOG_INFO("arenabots", "brainmgr: force-ending drill match on instance {} (draw)", instanceId);
-        bg->EndBattleground(TEAM_NEUTRAL);
+        if (bg && bg->GetStatus() != STATUS_WAIT_LEAVE)
+        {
+            LOG_INFO("arenabots", "brainmgr: endmatch — instance {} (status {}) ending in a draw", instanceId, uint32(bg->GetStatus()));
+            bg->EndBattleground(TEAM_NEUTRAL);
+            ++ended;
+            continue;
+        }
+
+        // Last resort: no battleground object reachable, but the brain holds
+        // the actual players — march every controlled bot out. An emptied
+        // arena ends itself through core logic, firing the normal teardown.
+        auto itr = _brains.find(instanceId);
+        if (itr == _brains.end())
+        {
+            LOG_ERROR("arenabots", "brainmgr: endmatch — instance {} has no bg AND no brain; dropping tracking", instanceId);
+            _matchTypes.erase(instanceId);
+            continue;
+        }
+
+        LOG_INFO("arenabots", "brainmgr: endmatch — instance {} unreachable via mgr; forcing bots to leave", instanceId);
+        for (ObjectGuid guid : itr->second->ControlledGuids())
+            if (Player* bot = ObjectAccessor::FindPlayer(guid))
+                if (bot->InBattleground())
+                    bot->LeaveBattleground();
         ++ended;
     }
     return ended;
