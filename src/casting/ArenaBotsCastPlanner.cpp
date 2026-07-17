@@ -76,6 +76,13 @@ char const* OffCooldown(KitContext const& ctx)
 
 CastOrder CastPlanner::Plan(Player* bot, BotState const& state, PerceptionView const& view, FightLog& log)
 {
+    // Mirror the executor's lost-control gate: a pick the executor must
+    // refuse is noise, not a plan (fight-3-1784300899: 73 stance picks, all
+    // while feared, zero casts). When a KIT_ALLOW_WHILE_STUNNED entry
+    // exists, this becomes an entry filter instead of a planner skip.
+    if (bot->HasUnitState(UNIT_STATE_LOST_CONTROL))
+        return {};
+
     Kit const* kit = KitFor(bot->getClass(), 0);
     if (!kit || kit->entries.empty())
         return {};

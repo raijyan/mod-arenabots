@@ -100,8 +100,10 @@ void FightLog::Event(char const* tag, std::string const& detail)
     if (!_open)
         return;
 
-    _out << Acore::StringFormat("{{\"kind\":\"event\",\"tag\":\"{}\",\"detail\":\"{}\"}}\n",
-        EscapeJson(tag), EscapeJson(detail));
+    // Tick-stamped: event timing had to be reconstructed from file order
+    // during the fight-3-1784300899 stance-pick diagnosis — never again.
+    _out << Acore::StringFormat("{{\"kind\":\"event\",\"t\":{},\"tag\":\"{}\",\"detail\":\"{}\"}}\n",
+        _ticks, EscapeJson(tag), EscapeJson(detail));
     _out.flush();
 }
 

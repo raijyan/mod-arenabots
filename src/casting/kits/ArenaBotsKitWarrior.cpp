@@ -81,25 +81,19 @@ namespace
 
     // ---- Charge (the opener: out of combat only, Battle Stance) ----
 
-    char const* ChargeReadyExceptStance(KitContext const& ctx, uint32& chargeId)
-    {
-        chargeId = HighestKnownRank(ctx.self, SPELL_CHARGE_R1);
-        if (!chargeId)
-            return "no-charge";
-        if (ctx.self->IsInCombat())
-            return "in-combat";
-        if (ctx.self->HasSpellCooldown(chargeId))
-            return "charge-cd";
-        return CloserWindow(ctx);
-    }
-
+    // Battle Stance is POSTURE, not reaction (fight-3-1784300899: the
+    // window-gated dance meant stance+Charge had to fit inside the runner's
+    // brief LoS dips, and no closer ever fired). Out of combat, a warrior
+    // camps Battle Stance ready to open — the window then only has to fit
+    // the Charge itself.
     char const* BattleStanceUsable(KitContext const& ctx)
     {
         if (ctx.self->GetShapeshiftForm() == FORM_BATTLESTANCE)
             return "already";
-        uint32 chargeId = 0;
-        if (char const* reason = ChargeReadyExceptStance(ctx, chargeId))
-            return reason;    // only dance INTO battle for a Charge that will fire
+        if (ctx.self->IsInCombat())
+            return "in-combat";
+        if (!HighestKnownRank(ctx.self, SPELL_CHARGE_R1))
+            return "no-charge";
         return nullptr;
     }
 
@@ -153,6 +147,11 @@ namespace
 
     char const* BloodrageUsable(KitContext const& ctx)
     {
+        // In combat only: out of combat the plan is Charge (which generates
+        // its own rage), pooled rage decays anyway, and the gate-open burn
+        // wasted the cooldown a minute before it could matter.
+        if (!ctx.self->IsInCombat())
+            return "not-in-combat";
         if (char const* reason = OffCooldown(ctx))
             return reason;
         if (ctx.self->GetPower(POWER_RAGE) >= INTERCEPT_RAGE)
