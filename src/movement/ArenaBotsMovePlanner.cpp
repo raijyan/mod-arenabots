@@ -115,6 +115,17 @@ constexpr float CROWD_WEIGHT = 0.5f;
 constexpr float ONWARD_HORIZON_SEC = 4.0f;
 constexpr float ONWARD_WEIGHT = 1.0f;
 
+// FINDING A14 — the stone wasn't in the clock: every cut/crowd/pursuit
+// time measured enemies AS THE CROW FLIES, so at the exact moment cover
+// mattered most (the recovered pack converging on her pillar) her own
+// stone was priced as if it weren't there — crowding hinges fired seconds
+// early, onward arcs read as cut by enemies BEHIND the pillar, and the
+// score sent her across the open map off a position she had held for
+// minutes. Enemy times to a point on a pillar's ring now pay the detour
+// when the straight path clips the stone: walk to the ring, then wrap.
+// The blocking disc is flatRadius (the guaranteed-solid inscribed face —
+// cornerRadius would over-block diagonal approaches to a square pillar).
+
 // Gentle forward pull on the standing rotation direction: near-parity ties
 // along the ring otherwise read as "wiggle at the corner" instead of
 // banking more distance while a lone chaser wraps.
@@ -312,6 +323,40 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
         return total ? DENIAL_WEIGHT_SEC * float(blocked) / float(total) : 0.0f;
     };
 
+    // A14: enemy travel time (seconds, no CC clock) to a point on this
+    // pillar's ring, paying the around-the-stone detour when the straight
+    // path clips the solid disc.
+    auto enemyTravelTo = [&](UnitTrack const& enemy, CoverObject const& pillar, float px, float py) -> float
+    {
+        float const v = std::max(enemy.runSpeed, 0.1f);
+        float const ex = enemy.pos.GetPositionX();
+        float const ey = enemy.pos.GetPositionY();
+        float const dx = px - ex;
+        float const dy = py - ey;
+        float const straightLen = std::sqrt(dx * dx + dy * dy);
+        float time = straightLen / v;
+
+        float const cx = pillar.centre.GetPositionX();
+        float const cy = pillar.centre.GetPositionY();
+        float t = 0.0f;
+        if (straightLen > 0.01f)
+            t = std::clamp(((cx - ex) * dx + (cy - ey) * dy) / (straightLen * straightLen), 0.0f, 1.0f);
+        float const qx = ex + dx * t - cx;
+        float const qy = ey + dy * t - cy;
+
+        if (qx * qx + qy * qy < pillar.flatRadius * pillar.flatRadius)
+        {
+            float const ringR = pillar.cornerRadius + HIDE_GAP;
+            float const dTheta = std::fabs(std::remainder(
+                std::atan2(py - cy, px - cx) - std::atan2(ey - cy, ex - cx), 2.0f * float(M_PI)));
+            float const eCentreDist = std::sqrt((ex - cx) * (ex - cx) + (ey - cy) * (ey - cy));
+            float const around = (std::max(0.0f, eCentreDist - ringR) + dTheta * ringR) / v;
+            time = std::max(time, around);
+        }
+
+        return time;
+    };
+
     // ONWARD MOBILITY (A13): seconds of ring travel available FROM the
     // candidate before an enemy genuinely meets her, best of the two
     // directions. Same cut semantics as arc exposure — release-then-travel,
@@ -336,9 +381,7 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
                 {
                     if (!enemy.alive)
                         continue;
-                    float const dx2 = sx - enemy.pos.GetPositionX();
-                    float const dy2 = sy - enemy.pos.GetPositionY();
-                    float const cutTime = std::sqrt(dx2 * dx2 + dy2 * dy2) / std::max(enemy.runSpeed, 0.1f)
+                    float const cutTime = enemyTravelTo(enemy, pillar, sx, sy)
                         + float(enemy.ccdRemainingMs) / float(IN_MILLISECONDS);
                     if (cutTime < herTime - ARC_CUT_LEAD_SEC)
                     {
@@ -440,9 +483,7 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
                     {
                         if (!enemy.alive)
                             continue;
-                        float const dx2 = sx - enemy.pos.GetPositionX();
-                        float const dy2 = sy - enemy.pos.GetPositionY();
-                        float const cutTime = std::sqrt(dx2 * dx2 + dy2 * dy2) / std::max(enemy.runSpeed, 0.1f)
+                        float const cutTime = enemyTravelTo(enemy, pillar, sx, sy)
                             + float(enemy.ccdRemainingMs) / float(IN_MILLISECONDS);
                         if (cutTime < herTime - ARC_CUT_LEAD_SEC)
                         {
@@ -497,7 +538,7 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
                 if (!enemy.alive)
                     continue;
 
-                float enemyTime = enemy.pos.GetExactDist2d(&hide) / std::max(enemy.runSpeed, 0.1f)
+                float enemyTime = enemyTravelTo(enemy, pillar, hide.GetPositionX(), hide.GetPositionY())
                     + float(enemy.ccdRemainingMs) / float(IN_MILLISECONDS);      // release, THEN travel
 
                 // A chaser on this pillar's ring must WRAP to the candidate
