@@ -6,26 +6,32 @@
 #define MOD_ARENABOTS_ARENABOTSMOVEPLANNER_H
 
 /*
- * GATE 3 (destination scoring) / GATE 4 (transit exposure + hold) —
- * SAMPLE, DON'T SOLVE (docs/arenabrain-design.md §4a). Candidates are ring
- * samples around cover objects plus a coarse grid, every candidate scored
- * every tick:
+ * GATE 3 (destination scoring) — the hide-nearest concept, ported from the
+ * reference sim (docs/cat-and-mouse-concept-demo.html — port it, don't
+ * re-derive it). Branches on Directive::objective:
  *
- *   score = min over enemies (time-to-reach, slowed/CC'd discounted)
- *         - own navmesh path cost to the candidate
- *         - TRANSIT EXPOSURE (path segments inside an enemy charge/intercept
- *           window WITH LoS, weighted by which enemy cooldowns are live)
- *         + hysteresis for the current spot, priced in real cost
+ *   KILL (chaser): dest = the focus target's tracked position, re-planned
+ *   every tick. That is ALL a chaser does (sim: order = blue.pos).
  *
- * The hide point is ON the cover (gap ≈ body radius + 0.5), dead opposite
- * the velocity-led threat; the orbit is EMERGENT from re-targeting the
- * opposite point every tick. Candidates must pass RayOccupiable — rays are
- * the only occupiability authority. Holding position is a valid plan
- * (gate 4: cooldown-aware hold).
+ *   HIDE (runner): one hide point per pillar — ON the pillar ring
+ *   (surface-probed, gap ≈ body radius + 0.5), dead opposite the
+ *   velocity-led nearest chaser, RayOccupiable-validated with ring-sample
+ *   fallbacks — scored with the sim's three terms:
+ *
+ *     score = min over chasers (time-to-point)
+ *           - own travel cost (detour-penalised when the straight line is blocked)
+ *           + hysteresis for the current cover
+ *
+ *   NO transit exposure yet (gate 4) — "cut off vs 3" is expected and fine.
+ *   The emergent orbit comes from re-targeting the opposite point every
+ *   tick; never-caught vs one same-speed chaser needs no special code.
  */
 
 #include "ArenaBotsDirectives.h"
 #include "ArenaBotsPerception.h"
+
+#include <unordered_map>
+#include <unordered_set>
 
 class Player;
 
@@ -35,8 +41,15 @@ namespace Arenabots
 class MovePlanner
 {
 public:
-    // Returns an inactive order until gate 3.
     [[nodiscard]] MoveOrder Plan(Player* bot, BotState const& state, PerceptionView const& view);
+
+private:
+    MoveOrder PlanChase(Player* bot, BotState const& state, Perception const& truth);
+    MoveOrder PlanHide(Player* bot, BotState const& state, Perception const& truth);
+    MoveOrder PlanKeepAway(Player* bot, Position const& threat);
+
+    std::unordered_map<ObjectGuid, uint32> _currentCover;   // per-bot hysteresis anchor
+    std::unordered_set<ObjectGuid> _warnedNoCover;
 };
 
 } // namespace Arenabots

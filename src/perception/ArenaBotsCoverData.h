@@ -6,11 +6,13 @@
 #define MOD_ARENABOTS_ARENABOTSCOVERDATA_H
 
 /*
- * GATE 3 — per-map cover objects for candidate-ring generation (SAMPLE,
- * DON'T SOLVE — docs/arenabrain-design.md §4a). Static tables, Nagrand (559)
+ * GATE 3 — per-map cover objects for candidate generation (SAMPLE, DON'T
+ * SOLVE — docs/arenabrain-design.md §4a). Static tables, Nagrand (559)
  * first; a map's table splits into its own .cpp under perception/ only when
- * it outgrows this file. Ring samples are validated at runtime by
- * Perception::RayOccupiable — the tables are hints, rays are authority.
+ * it outgrows this file. The tables are centre+radius HINTS: the true
+ * surface per bearing comes from a vmap probe ray toward the centre, and
+ * every candidate is validated by Perception::RayOccupiable — rays are
+ * authority.
  */
 
 #include "Position.h"
@@ -20,11 +22,16 @@
 namespace Arenabots
 {
 
+// Pillars are SQUARE (finding 149): a single radius lies. flatRadius is the
+// inscribed (face-midpoint) extent, cornerRadius the circumscribed (corner)
+// extent — points generated inside cornerRadius on a diagonal bearing sit in
+// solid stone (old finding 31), so probes start OUTSIDE cornerRadius.
 struct CoverObject
 {
     Position centre;
-    float radius = 0.0f;        // coarse bounding radius; true surface comes from rays
-    float height = 0.0f;
+    float flatRadius = 0.0f;
+    float cornerRadius = 0.0f;
+    float height = 0.0f;        // 0 = sight-blocking at all heights
 };
 
 struct CoverMap

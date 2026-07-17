@@ -16,6 +16,7 @@
 
 #include "ArenaBotsDrill.h"
 
+#include "ArenaBotsBrainMgr.h"
 #include "BattlegroundMgr.h"
 #include "BattlegroundQueue.h"
 #include "CharacterCache.h"
@@ -502,6 +503,22 @@ bool DrillAttempt(Player* commander, std::vector<std::string> const& enemyNames,
     bgQueue.InviteGroupToBG(allyInfo, arena, TEAM_ALLIANCE);
     bgQueue.InviteGroupToBG(enemyInfo, arena, TEAM_HORDE);
     arena->StartBattleground();
+
+    // Register the concept match with the brain manager: when the gates open
+    // (OnBattlegroundStart) the "with" side runs (HIDE) and the enemy side
+    // chases (KILL). Bots only — a playing commander keeps his own mind.
+    {
+        std::vector<ObjectGuid> runnerGuids;
+        std::vector<ObjectGuid> chaserGuids;
+        for (Player* ally : allies)
+            if (GET_PLAYERBOT_AI(ally))
+                runnerGuids.push_back(ally->GetGUID());
+        for (Player* enemy : enemies)
+            if (GET_PLAYERBOT_AI(enemy))
+                chaserGuids.push_back(enemy->GetGUID());
+        if (!runnerGuids.empty() || !chaserGuids.empty())
+            sArenaBrainMgr->RegisterPendingDrill(arena->GetInstanceID(), std::move(runnerGuids), std::move(chaserGuids));
+    }
 
     // don't wait on the bots' own accept ticks - port them in ourselves
     // (real players are excluded and keep their enter dialog)

@@ -6,6 +6,7 @@
 
 #include "Chat.h"
 #include "Log.h"
+#include "Map.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
@@ -14,6 +15,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace Arenabots
 {
@@ -31,13 +33,48 @@ void ArenaBrain::Update(uint32 diff)
     Think();
 }
 
+namespace
+{
+char ObjectiveTag(Objective objective)
+{
+    switch (objective)
+    {
+        case Objective::HOLD:     return 'O';
+        case Objective::HIDE:     return 'H';
+        case Objective::PEEL:     return 'P';
+        case Objective::PRESSURE: return 'R';
+        case Objective::KILL:     return 'K';
+        case Objective::ESCAPE:   return 'E';
+    }
+    return '?';
+}
+}
+
 void ArenaBrain::Think()
 {
-    // GATE 3: _perception.Refresh(map, _roster);
+    Map* map = nullptr;
+    for (auto& [guid, state] : _roster)
+    {
+        if (Player* bot = ObjectAccessor::FindPlayer(guid))
+        {
+            if (bot->IsInWorld())
+            {
+                map = bot->GetMap();
+                break;
+            }
+        }
+    }
+
+    _perception.Refresh(map, _roster);
     PerceptionView view = _difficulty.FilterPerception(_perception);
 
     // GATE 5: team decisions rewrite every Directive.
     _teamPlay.Decide(view, _roster);
+
+    bool const logging = _log.IsOpen();
+    std::vector<BotTickRecord> records;
+    if (logging)
+        records.reserve(_roster.size());
 
     for (auto& [guid, state] : _roster)
     {
@@ -61,7 +98,45 @@ void ArenaBrain::Think()
             _moveExec.Execute(bot, state.order, _log);
             _castExec.Execute(bot, state.order, _log);                     // GATE 2
         }
+
+        if (logging)
+            records.push_back(MakeRecord(bot, state));
     }
+
+    ++_tickNo;
+    if (logging)
+        _log.Tick(_tickNo, records);
+}
+
+// One bot's line in the replay: position + ordered coordinate + the truth
+// metrics ("the target never moved" must be a one-glance diagnosis).
+BotTickRecord ArenaBrain::MakeRecord(Player* bot, BotState const& state)
+{
+    BotTickRecord rec;
+    rec.bot = bot->GetGUID();
+    rec.name = bot->GetName();
+    rec.objective = ObjectiveTag(state.directive.objective);
+    rec.pos = bot->GetPosition();
+    rec.orderedDest = state.order.move.dest;
+    rec.orderActive = state.order.move.active;
+    rec.mmType = uint32(bot->GetMotionMaster()->GetCurrentMovementGeneratorType());
+    rec.castOrderSpell = state.order.cast.spellId;
+    rec.firedKitEntry = state.order.cast.kitEntry;
+    rec.ordersIssued = state.order.ordersIssued;
+    rec.reasserts = state.order.reasserts;
+
+    for (UnitTrack const& enemy : _perception.OpponentsOf(state.team))
+    {
+        if (!enemy.alive)
+            continue;
+        ++rec.enemiesTotal;
+        float const d = bot->GetExactDist2d(&enemy.pos);
+        if (rec.nearestEnemyDist < 0.0f || d < rec.nearestEnemyDist)
+            rec.nearestEnemyDist = d;
+        if (_perception.RayLoS(bot->GetPosition(), enemy.pos))
+            ++rec.enemiesWithLoS;
+    }
+    return rec;
 }
 
 // The carrot leads the bot around the ring from its ACTUAL bearing, so the
@@ -125,6 +200,45 @@ bool ArenaBrain::Release(ObjectGuid guid, ChatHandler* handler)
 
     _roster.erase(itr);
     return true;
+}
+
+void ArenaBrain::AssignRole(ObjectGuid guid, Objective objective, ObjectGuid focus, TeamId team)
+{
+    auto itr = _roster.find(guid);
+    if (itr == _roster.end())
+        return;
+
+    BotState& state = itr->second;
+    state.directive.objective = objective;
+    state.directive.focus = focus;
+    state.team = team;
+
+    // Fresh physical bookkeeping: the first planner order issues clean and
+    // reasserts count from the handoff, not from whatever came before.
+    state.order = BotOrder();
+
+    LOG_INFO("arenabots", "brain[{}]: role {} -> objective={} focus={} team={}",
+        _matchId, guid.ToString(), uint32(objective), focus.ToString(), uint32(team));
+}
+
+std::vector<ObjectGuid> ArenaBrain::ControlledGuids() const
+{
+    std::vector<ObjectGuid> guids;
+    guids.reserve(_roster.size());
+    for (auto const& [guid, state] : _roster)
+        guids.push_back(guid);
+    return guids;
+}
+
+void ArenaBrain::OpenFightLog(uint32 matchId, std::string const& notes)
+{
+    _tickNo = 0;
+    _log.Open(matchId, ReadBackHeader{ _tickMs, notes });
+}
+
+void ArenaBrain::CloseFightLog()
+{
+    _log.Close();
 }
 
 void ArenaBrain::StartOrbit(float radius, float leadYards, ChatHandler* handler)

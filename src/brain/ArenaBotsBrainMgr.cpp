@@ -4,10 +4,17 @@
 
 #include "ArenaBotsBrainMgr.h"
 
+#include "ArenaBotsBridge.h"
+#include "Battleground.h"
 #include "Config.h"
 #include "Log.h"
+#include "MotionMaster.h"
+#include "ObjectAccessor.h"
+#include "Player.h"
+#include "StringFormat.h"
 
 #include <algorithm>
+#include <utility>
 
 namespace Arenabots
 {
@@ -65,16 +72,85 @@ ArenaBrain* BrainMgr::BrainOf(ObjectGuid guid)
     return nullptr;
 }
 
-void BrainMgr::OnArenaStart(Battleground* /*bg*/)
+void BrainMgr::RegisterPendingDrill(uint32 instanceId, std::vector<ObjectGuid> runners, std::vector<ObjectGuid> chasers)
 {
-    // GATE 5: create the match brain, Bridge::SuspendPlayerbotAi per bot,
-    // Adopt both rosters, open the fight log with the read-back header.
+    LOG_INFO("arenabots", "brainmgr: drill match pending on instance {} ({} runners, {} chasers)",
+        instanceId, runners.size(), chasers.size());
+    _pending[instanceId] = PendingMatch{ std::move(runners), std::move(chasers) };
 }
 
-void BrainMgr::OnArenaEnd(Battleground* /*bg*/)
+// The hard AI handoff, per bot: playerbots suspended FIRST (the authority
+// precondition — nothing else may write to the MotionMaster), motion cleared,
+// then adopted and given its standing role. The holding area works free:
+// before the gates open playerbots just stands at the gate.
+void BrainMgr::OnArenaStart(Battleground* bg)
 {
-    // GATE 5: close the fight log (runs invariants), Release every bot,
-    // Bridge::ResumePlayerbotAi, destroy the match brain.
+    if (!_enabled)
+        return;
+
+    auto pend = _pending.find(bg->GetInstanceID());
+    if (pend == _pending.end())
+        return;
+
+    auto brain = std::make_unique<ArenaBrain>(bg->GetInstanceID());
+    brain->SetTickMs(_tickMs);
+
+    ObjectGuid const runnerFocus = pend->second.runners.empty()
+        ? ObjectGuid::Empty
+        : pend->second.runners.front();
+
+    std::string notes = Acore::StringFormat("drill map={} instance={}", bg->GetMapId(), bg->GetInstanceID());
+
+    auto adoptSide = [&](std::vector<ObjectGuid> const& guids, Objective objective, ObjectGuid focus, char const* role)
+    {
+        for (ObjectGuid guid : guids)
+        {
+            Player* bot = ObjectAccessor::FindPlayer(guid);
+            if (!bot || !bot->IsInWorld() || bot->GetMapId() != bg->GetMapId())
+            {
+                LOG_ERROR("arenabots", "brainmgr: {} bot {} is not in the arena at start — NOT adopted (it will act on playerbots AI)",
+                    role, guid.ToString());
+                continue;
+            }
+
+            Bridge::SuspendPlayerbotAi(bot);
+            bot->GetMotionMaster()->Clear();
+            bot->GetMotionMaster()->MoveIdle();
+            brain->Adopt(bot);
+            brain->AssignRole(guid, objective, focus, bot->GetBgTeamId());
+            notes += Acore::StringFormat(" {}={}", role, bot->GetName());
+        }
+    };
+
+    adoptSide(pend->second.runners, Objective::HIDE, ObjectGuid::Empty, "runner");
+    adoptSide(pend->second.chasers, Objective::KILL, runnerFocus, "chaser");
+
+    brain->OpenFightLog(bg->GetInstanceID(), notes);
+    LOG_INFO("arenabots", "brainmgr: match brain LIVE on instance {} — {}", bg->GetInstanceID(), notes);
+
+    _brains[bg->GetInstanceID()] = std::move(brain);
+    _pending.erase(pend);
+}
+
+void BrainMgr::OnArenaEnd(Battleground* bg)
+{
+    _pending.erase(bg->GetInstanceID());
+
+    auto itr = _brains.find(bg->GetInstanceID());
+    if (itr == _brains.end())
+        return;
+
+    ArenaBrain* brain = itr->second.get();
+    for (ObjectGuid guid : brain->ControlledGuids())
+    {
+        brain->Release(guid);
+        if (Player* bot = ObjectAccessor::FindPlayer(guid))
+            Bridge::ResumePlayerbotAi(bot);
+    }
+
+    brain->CloseFightLog();
+    _brains.erase(itr);
+    LOG_INFO("arenabots", "brainmgr: match brain retired on instance {}", bg->GetInstanceID());
 }
 
 } // namespace Arenabots

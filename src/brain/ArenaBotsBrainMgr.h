@@ -20,6 +20,7 @@
 
 #include <memory>
 #include <unordered_map>
+#include <vector>
 
 class Battleground;
 
@@ -40,17 +41,29 @@ public:
     // Which brain (drill or match) controls this bot, if any.
     ArenaBrain* BrainOf(ObjectGuid guid);
 
-    // GATE 5: match lifecycle handoff.
+    // Drill → lifecycle handshake: the drill knows the created arena and both
+    // rosters; the match brain takes over when the gates open (OnArenaStart).
+    void RegisterPendingDrill(uint32 instanceId, std::vector<ObjectGuid> runners, std::vector<ObjectGuid> chasers);
+
+    // Match lifecycle handoff: suspend playerbots AI + adopt at start,
+    // release + resume at end/destroy (idempotent).
     void OnArenaStart(Battleground* bg);
     void OnArenaEnd(Battleground* bg);
 
     [[nodiscard]] bool IsEnabled() const { return _enabled; }
 
 private:
+    struct PendingMatch
+    {
+        std::vector<ObjectGuid> runners;    // the "with" side — Objective::HIDE
+        std::vector<ObjectGuid> chasers;    // the enemy side — Objective::KILL
+    };
+
     bool _enabled = true;
     uint32 _tickMs = 100;
     std::unique_ptr<ArenaBrain> _drillBrain;
     std::unordered_map<uint32 /*bg instance id*/, std::unique_ptr<ArenaBrain>> _brains;
+    std::unordered_map<uint32 /*bg instance id*/, PendingMatch> _pending;
 };
 
 } // namespace Arenabots

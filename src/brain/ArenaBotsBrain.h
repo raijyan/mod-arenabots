@@ -33,6 +33,9 @@
 #include "ArenaBotsPerception.h"
 #include "ArenaBotsTeamPlay.h"
 
+#include <string>
+#include <vector>
+
 class ChatHandler;
 class Player;
 
@@ -50,6 +53,15 @@ public:
     bool Adopt(Player* bot, ChatHandler* handler = nullptr);
     bool Release(ObjectGuid guid, ChatHandler* handler = nullptr);
 
+    // Match lifecycle (BrainMgr): fix a bot's standing directive + side. The
+    // drill sets roles once; TeamPlay stays a no-op until gate 5.
+    void AssignRole(ObjectGuid guid, Objective objective, ObjectGuid focus, TeamId team);
+    [[nodiscard]] std::vector<ObjectGuid> ControlledGuids() const;
+
+    // The per-match replay recorder (doctrine §6: numbers, not vibes).
+    void OpenFightLog(uint32 matchId, std::string const& notes);
+    void CloseFightLog();
+
     // Gate-1 regression drill: all adopted bots orbit their current position
     // via a bearing-led carrot. Must stay green forever (clean circle,
     // reasserts == 0 with no external mover).
@@ -64,11 +76,13 @@ public:
 private:
     void Think();
     void ThinkOrbit(Player* bot, BotOrder& order) const;
+    BotTickRecord MakeRecord(Player* bot, BotState const& state);
     void LogReadBack(Player* bot, BotOrder const& order, char const* context, ChatHandler* handler = nullptr);
 
     uint32 _matchId;
     uint32 _tickMs = 100;
     uint32 _timer = 0;
+    uint32 _tickNo = 0;
     Roster _roster;
 
     // The pipeline, in tick order.

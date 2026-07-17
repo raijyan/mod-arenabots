@@ -7,11 +7,11 @@
 
 /*
  * GATE 3 — the truth store. Perfect information, refreshed once per brain
- * tick: unit tracks (position/velocity/health/cast), vmap ray sight, cover
- * data access. RAYS ARE THE ONLY OCCUPIABILITY AUTHORITY on legacy maps —
- * the navmesh runs through pillar footprints and ground-z returns the floor
+ * tick: unit tracks (position/velocity/health), vmap ray sight, cover data
+ * access. RAYS ARE THE ONLY OCCUPIABILITY AUTHORITY on legacy maps — the
+ * navmesh runs through pillar footprints and ground-z returns the floor
  * beneath models, so neither can reject a point inside stone
- * (docs/arenabrain-design.md §4a).
+ * (docs/arenabrain-design.md §4a, findings 155/157/160).
  *
  * Planners never touch Perception directly: they receive a PerceptionView
  * produced by DifficultyFilter::FilterPerception (identity pass-through
@@ -23,6 +23,8 @@
 #include "Position.h"
 
 #include <span>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 class Map;
@@ -37,11 +39,14 @@ struct CoverMap;
 struct UnitTrack
 {
     ObjectGuid guid;
+    std::string name;
+    TeamId team = TEAM_NEUTRAL;
     Position pos;
-    Position velocity;          // yards/sec, measured across ticks
+    float vx = 0.0f;            // yards/sec, measured across brain ticks
+    float vy = 0.0f;
+    float runSpeed = 7.0f;
     float healthPct = 1.0f;
-    uint32 castingSpell = 0;
-    uint32 castEndsInMs = 0;
+    bool alive = true;
     bool stealthed = false;
 };
 
@@ -50,11 +55,16 @@ class Perception
 public:
     void Refresh(Map* map, Roster const& roster);
 
-    [[nodiscard]] std::span<UnitTrack const> Enemies() const { return _enemies; }
-    [[nodiscard]] std::span<UnitTrack const> Allies() const { return _allies; }
+    [[nodiscard]] std::span<UnitTrack const> Team(TeamId team) const;
+    [[nodiscard]] std::span<UnitTrack const> OpponentsOf(TeamId team) const;
+    [[nodiscard]] UnitTrack const* Track(ObjectGuid guid) const;
 
     // vmap sight ray between two eye-height points.
     [[nodiscard]] bool RayLoS(Position const& a, Position const& b) const;
+
+    // First static-geometry hit along a→b at eye height (the pillar surface
+    // probe). Returns false when the ray runs clear.
+    bool RayHit(Position const& from, Position const& to, Position& hit) const;
 
     // A candidate is occupiable only if approach rays reach it AND it is
     // visible to the mover's own eye (findings 155/157/160 — stone interiors
@@ -62,10 +72,17 @@ public:
     [[nodiscard]] bool RayOccupiable(Position const& eye, Position const& p) const;
 
     [[nodiscard]] CoverMap const* Cover() const { return _cover; }
+    [[nodiscard]] Map* GetMap() const { return _map; }
 
 private:
-    std::vector<UnitTrack> _enemies;
-    std::vector<UnitTrack> _allies;
+    struct History
+    {
+        Position pos;
+        uint32 timeMs = 0;
+    };
+
+    std::vector<UnitTrack> _teams[2];
+    std::unordered_map<ObjectGuid, History> _history;
     CoverMap const* _cover = nullptr;
     Map* _map = nullptr;
 };

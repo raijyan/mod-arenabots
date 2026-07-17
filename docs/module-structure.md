@@ -46,10 +46,11 @@ while nothing external fights the brain).
 | Gate | Deliverable | Status |
 |---|---|---|
 | 1 | AUTHORITY TEST — clean orbit under attack, brain sole mover, reasserts=0 | ✅ passed 2026-07-17 |
-| 2 | CAST TEST — one disc priest kit entry through CastPlanner/CastExecutor | next |
-| 3 | Destination scoring (rings, hide points, ray occupiability) + invariants | |
+| 3′ | HIDE-NEAREST CONCEPT PROOF — movement control in a real match (runner + chasers, drill lifecycle, fight log); pulled ahead of gate 2 by Mike's call 2026-07-17 (docs/handoff-hide-nearest.md) | built, awaiting live run |
+| 2 | CAST TEST — one disc priest kit entry through CastPlanner/CastExecutor | |
+| 3 | Full destination scoring (grids, invariants beyond reasserts) | |
 | 4 | Transit exposure + cooldown-aware hold | |
-| 5 | Full brain layer: team play, kits, handoff lifecycle, humaniser | |
+| 5 | Full brain layer: team play, kits, humaniser | |
 | 6 | Difficulty knobs (the filter goes from identity to active) | |
 
 ## The tree

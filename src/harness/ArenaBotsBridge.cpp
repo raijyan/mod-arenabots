@@ -3,10 +3,13 @@
  */
 
 // The two trivial shims are live (Drill already performs them inline and
-// refactors onto these at gate 5); the AI handoff pair is GATE 5.
+// refactors onto these at gate 5); the AI handoff pair rides the suspension
+// flag patched into PlayerbotAI (the hunks tagged ARENABOTS over there).
 
 #include "ArenaBotsBridge.h"
 
+#include "Log.h"
+#include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
 
@@ -24,15 +27,22 @@ bool IsManagedBot(Player* player)
     return player && GET_PLAYERBOT_AI(player);
 }
 
-void SuspendPlayerbotAi(Player* /*bot*/)
+void SuspendPlayerbotAi(Player* bot)
 {
-    // GATE 5: the hard handoff — playerbots AI update stops while the brain
-    // owns the bot; nothing to police in between (design doc §3).
+    if (PlayerbotAI* ai = GET_PLAYERBOT_AI(bot))
+    {
+        ai->SetArenabotsSuspended(true);
+        LOG_INFO("arenabots", "bridge: playerbots AI SUSPENDED for {}", bot->GetName());
+    }
 }
 
-void ResumePlayerbotAi(Player* /*bot*/)
+void ResumePlayerbotAi(Player* bot)
 {
-    // GATE 5.
+    if (PlayerbotAI* ai = GET_PLAYERBOT_AI(bot))
+    {
+        ai->SetArenabotsSuspended(false);
+        LOG_INFO("arenabots", "bridge: playerbots AI resumed for {}", bot->GetName());
+    }
 }
 
 } // namespace Arenabots::Bridge

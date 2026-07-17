@@ -14,6 +14,7 @@
 #include "Player.h"
 
 #include <algorithm>
+#include <limits>
 
 namespace Arenabots
 {
@@ -43,8 +44,27 @@ void MoveExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
     bool const nearLegEnd =
         bot->GetExactDist2d(order.lastIssued.GetPositionX(), order.lastIssued.GetPositionY()) <= refreshDist;
 
+    // Planner legs: how far the ordered destination has drifted from the
+    // last physical order. Sub-refresh slides ride the current spline (no
+    // stutter); a real plan change re-issues mid-leg (invariant a). Orbit
+    // legs keep the pure carrot cadence — the gate-1 regression must not
+    // change shape.
+    float const destDrift = order.everIssued
+        ? order.lastIssued.GetExactDist2d(order.move.dest.GetPositionX(), order.move.dest.GetPositionY())
+        : std::numeric_limits<float>::max();
+
+    // Planted: the plan still points at the last physical order and either
+    // the bot stands on it or its leg already ran to completion — nothing to
+    // send (a per-tick MovePoint to your own feet renders as stutter-in-
+    // place, and re-sending a finished leg can never move the bot further).
+    if (!order.orbiting && destDrift <= 1.0f
+        && ((!legRunning && nearLegEnd)
+            || bot->GetExactDist2d(order.move.dest.GetPositionX(), order.move.dest.GetPositionY()) <= 1.0f))
+        return;
+
     // Order standing and the leg not nearly consumed: nothing to send.
-    if (order.everIssued && legRunning && legOurs && !nearLegEnd)
+    if (order.everIssued && legRunning && legOurs && !nearLegEnd
+        && (order.orbiting || destDrift <= refreshDist))
         return;
 
     // A leg that vanished or was overwritten away from its endpoint is an

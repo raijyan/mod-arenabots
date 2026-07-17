@@ -14,6 +14,7 @@
 
 #include "ObjectGuid.h"
 #include "Position.h"
+#include "SharedDefines.h"
 
 #include <unordered_map>
 
@@ -99,6 +100,7 @@ struct BotState
 {
     Directive directive;
     BotOrder order;
+    TeamId team = TEAM_NEUTRAL;     // arena side; opponents = the other team's tracks
 };
 
 using Roster = std::unordered_map<ObjectGuid, BotState>;

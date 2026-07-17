@@ -5,6 +5,7 @@
 #include "ArenaBotsBrainMgr.h"
 #include "ArenaBotsDrill.h"
 
+#include "AllBattlegroundScript.h"
 #include "Chat.h"
 #include "ChatCommand.h"
 #include "CommandScript.h"
@@ -31,6 +32,34 @@ public:
     void OnUpdate(uint32 diff) override
     {
         sArenaBrainMgr->Update(diff);
+    }
+};
+
+// The match lifecycle rides these hooks (design doc §6.2 — every toggle is
+// scoped to the match, never server-wide): gates open → hard AI handoff;
+// end AND destroy both route to the same idempotent teardown so an arena
+// that ends abnormally still resumes its bots.
+class ArenaBotsBattlegroundScript : public AllBattlegroundScript
+{
+public:
+    ArenaBotsBattlegroundScript() : AllBattlegroundScript("ArenaBotsBattlegroundScript", {
+        ALLBATTLEGROUNDHOOK_ON_BATTLEGROUND_START,
+        ALLBATTLEGROUNDHOOK_ON_BATTLEGROUND_END,
+        ALLBATTLEGROUNDHOOK_ON_BATTLEGROUND_DESTROY }) { }
+
+    void OnBattlegroundStart(Battleground* bg) override
+    {
+        sArenaBrainMgr->OnArenaStart(bg);
+    }
+
+    void OnBattlegroundEnd(Battleground* bg, TeamId /*winnerTeamId*/) override
+    {
+        sArenaBrainMgr->OnArenaEnd(bg);
+    }
+
+    void OnBattlegroundDestroy(Battleground* bg) override
+    {
+        sArenaBrainMgr->OnArenaEnd(bg);
     }
 };
 
@@ -123,5 +152,6 @@ public:
 void AddSC_arenabots()
 {
     new ArenaBotsWorldScript();
+    new ArenaBotsBattlegroundScript();
     new arenabots_commandscript();
 }
