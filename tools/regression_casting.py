@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""Gate-5 casting bench checker (docs/test-casting.md).
+
+Scans a fight-*.jsonl for the five acceptance-scenario failure signatures of
+the ability-model + decision-engine work (plan: peaceful-discovering-river).
+Hard FAILs are behaviours the engine exists to make impossible; everything
+without a crisp threshold is reported for comparison against the doc's
+baseline section once Mike freezes it.
+
+Usage: python3 regression_casting.py <fight-log.jsonl>
+"""
+
+import json
+import math
+import sys
+
+SCREAM_IDS = {8122, 8124, 10888, 10890}
+FLASH_HEAL_IDS = {2061, 9472, 9473, 9474, 10915, 10916, 10917, 25233, 25235, 48070, 48071}
+CHARGE_IDS = {100, 6178, 11578}
+INTERCEPT_IDS = {20252, 20616, 20617, 25272, 25275}
+PUMMEL_IDS = {6552, 6554}
+
+CAST_OK = 255
+MM_FLEEING = 9
+TICKS_PER_SEC = 20
+FLASH_CAST_SEC = 1.5
+CHARGE_JUMP = 0.8
+
+
+def load(path):
+    ticks, events, runner = [], [], None
+    for line in open(path):
+        rec = json.loads(line)
+        kind = rec.get("kind")
+        if kind == "tick":
+            ticks.append(rec)
+        elif kind == "event":
+            events.append(rec)
+    for rec in ticks:
+        for bot in rec["bots"]:
+            if bot.get("obj") == "H":
+                runner = bot["name"]
+                break
+        if runner:
+            break
+    return ticks, events, runner
+
+
+def cast_events(events, ids, bot=None, ok_only=True):
+    out = []
+    for ev in events:
+        if ev.get("tag") != "CAST":
+            continue
+        d = ev.get("detail", "")
+        if bot and f"bot={bot}" not in d:
+            continue
+        if ok_only and f"result={CAST_OK}" not in d:
+            continue
+        try:
+            spell = int(d.split("spell=")[1].split(" ")[0])
+        except (IndexError, ValueError):
+            continue
+        if spell in ids:
+            name = d.split("bot=")[1].split(" ")[0]
+            out.append((ev.get("t", 0), name, spell))
+    return out
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+
+    ticks, events, runner = load(sys.argv[1])
+    if not runner:
+        sys.exit("no HIDE-objective bot found in log")
+
+    fails, reports = [], []
+
+    frames = []
+    for rec in ticks:
+        her = next((b for b in rec["bots"] if b["name"] == runner), None)
+        if her:
+            frames.append((rec["t"], her, [b for b in rec["bots"] if b["name"] != runner]))
+    frame_by_t = {t: (her, en) for t, her, en in frames}
+
+    def frame_at(t):
+        while t >= 0:
+            if t in frame_by_t:
+                return frame_by_t[t]
+            t -= 1
+        return None, None
+
+    # Charge-speed landings on the runner (same detector as the A-bench).
+    charges = []
+    prev = {}
+    for t, her, enemies in frames:
+        for e in enemies:
+            if e["name"] in prev:
+                px, py = prev[e["name"]]
+                jump = math.hypot(e["x"] - px, e["y"] - py)
+                if jump > CHARGE_JUMP and math.hypot(e["x"] - her["x"], e["y"] - her["y"]) <= 5.0:
+                    if not charges or charges[-1][0] < t - 10 or charges[-1][1] != e["name"]:
+                        charges.append((t, e["name"]))
+            prev[e["name"]] = (e["x"], e["y"])
+
+    aborts = [ev.get("t", 0) for ev in events if ev.get("tag") == "CAST-ABORT"]
+    oracle_misses = [ev for ev in events if ev.get("tag") == "ORACLE-MISS"]
+    diverges = [ev for ev in events if ev.get("tag") == "MODEL-DIVERGE"]
+    plans = [ev for ev in events if ev.get("tag") == "PLAN"]
+    switches = [ev for ev in events if ev.get("tag") == "PLAN-SWITCH"]
+
+    # --- scenario 1: scream triage — every landed scream had 2+ enemies
+    # inside the radius at cast time (the 1-victim waste is the old bug;
+    # deliberate single-target screams arrive as their own future entry).
+    screams = cast_events(events, SCREAM_IDS, bot=runner)
+    for t, _, _ in screams:
+        her, enemies = frame_at(t)
+        if not her:
+            continue
+        victims = sum(1 for e in enemies
+                      if math.hypot(e["x"] - her["x"], e["y"] - her["y"]) <= 8.0)
+        if victims < 2:
+            fails.append(f"S1 WASTED SCREAM: t={t}, {victims} enemy within 8y at cast")
+
+    # --- scenario 2: no doomed hard casts — Flash Heal must not START when
+    # the exported stay-window can't fit the cast.
+    flashes = cast_events(events, FLASH_HEAL_IDS, bot=runner)
+    doomed = 0
+    for t, _, _ in flashes:
+        her, _ = frame_at(t)
+        if her is None:
+            continue
+        stay = her.get("stay", -1.0)
+        if 0.0 <= stay < 1.0:
+            fails.append(f"S2 DOOMED HARD CAST: t={t}, Flash Heal started with stay={stay:.1f}s")
+        contact = next((ct for ct, _ in charges if t < ct <= t + int(FLASH_CAST_SEC * TICKS_PER_SEC)), None)
+        if contact is not None:
+            doomed += 1
+            # --- scenario 3: correct abort — a collapse mid-cast must abort
+            # within ~2 ticks of the threat, not complete into the charge.
+            if not any(t <= at <= contact for at in aborts):
+                fails.append(f"S3 ATE THE CHARGE: Flash Heal at t={t}, charge landed t={contact}, no CAST-ABORT between")
+    reports.append(f"flash-heal starts {len(flashes)}, contact-within-cast {doomed}, aborts {len(aborts)}")
+
+    # --- scenario 4: closers vs the scream — a charge that lands and is
+    # answered by the caster being feared within 1s means the engine charged
+    # INTO the scream instead of holding for the break.
+    closer_casts = cast_events(events, CHARGE_IDS | INTERCEPT_IDS)
+    into_scream = 0
+    for t, name, _ in closer_casts:
+        for dt in range(0, TICKS_PER_SEC + 1):
+            _, enemies = frame_at(t + dt)
+            if enemies is None:
+                continue
+            me = next((e for e in enemies if e["name"] == name), None)
+            if me is not None and me.get("mm") == MM_FLEEING:
+                into_scream += 1
+                break
+    if into_scream:
+        fails.append(f"S4 CHARGED INTO THE SCREAM: {into_scream} closer(s) feared within 1s of landing")
+    reports.append(f"closer casts {len(closer_casts)}, pummels {len(cast_events(events, PUMMEL_IDS))}")
+
+    # --- scenario 5: GCD economy while kiting — reported, and the doomed-
+    # start half is already S2's hard fail.
+    kiting = sum(1 for _, her, _ in frames if 0.0 <= her.get("stay", -1.0) < 1.2)
+    move_lines = sum(1 for ev in plans if ">MOVE" in ev.get("detail", ""))
+    reports.append(f"kiting ticks (stay<1.2s) {kiting}, PLAN lines ending in MOVE {move_lines}/{len(plans)}")
+
+    # --- model honesty + flap telemetry ---
+    reports.append(f"MODEL-DIVERGE {len(diverges)} (gate-1 target: 0), ORACLE-MISS {len(oracle_misses)}")
+    if frames:
+        ages = [her.get("planAge", 0) for _, her, _ in frames]
+        reports.append(f"PLAN {len(plans)}, PLAN-SWITCH {len(switches)}, "
+                       f"planAge median {sorted(ages)[len(ages) // 2]} ticks")
+    for ev in oracle_misses[:5]:
+        reports.append(f"  oracle-miss: {ev.get('detail', '')}")
+    for ev in diverges[:5]:
+        reports.append(f"  diverge: {ev.get('detail', '')}")
+
+    for line in reports:
+        print("  " + line)
+    if fails:
+        print("\nREGRESSIONS:")
+        for f in fails:
+            print("  FAIL " + f)
+        sys.exit(1)
+    print("\nPASS — no casting-bench failure signatures")
+
+
+if __name__ == "__main__":
+    main()
