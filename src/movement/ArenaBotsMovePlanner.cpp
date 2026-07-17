@@ -160,6 +160,25 @@ constexpr float SIGHT_WEIGHT = 0.3f;   // score-seconds per enemy-second of open
 constexpr float CLOSER_REACH = 27.0f;
 constexpr float CLOSER_FLIGHT_SEC = 0.75f;
 
+// FINDING A19a — crowding is a RELEASE-time question: a candidate is a
+// place she will be STANDING when the CC breaks, so a CC'd enemy's
+// crowding time is travel-only, clock excluded. With release+travel, the
+// feared pair's parking side scored identical to the far side until the
+// last ~3s of an 8s fear — and the live chaser's merry-go-round swept her
+// straight into it, arriving as the clocks ran out (fight-3-1784304281,
+// t=360-510). The pursuit MIN keeps release-then-travel: time-until-first-
+// contact is a from-now question; where-not-to-stand is an at-release one.
+
+// FINDING A19b — candidate incumbency (build68/A9 relearned, the missing
+// half): direction hysteresis only engages while MOVING; planted between
+// near-equal candidates the argmax noise re-picked a ±40° different
+// bearing every tick, each re-order restarting the spline — six seconds
+// of stutter-in-place while ordered 10y away. The standing destination
+// gets a small bonus so ties stop flapping; a genuinely better candidate
+// still wins.
+constexpr float INCUMBENT_BONUS_SEC = 0.3f;
+constexpr float INCUMBENT_RADIUS = 2.0f;
+
 // Gentle forward pull on the standing rotation direction: near-parity ties
 // along the ring otherwise read as "wiggle at the corner" instead of
 // banking more distance while a lone chaser wraps.
@@ -319,6 +338,9 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
     uint32 const anchorIndex = huggedIndex != std::numeric_limits<uint32>::max()
         ? huggedIndex
         : coverState.committed;
+
+    auto const plannedItr = _plannedDest.find(bot->GetGUID());
+    Position const* lastPlanned = plannedItr != _plannedDest.end() ? &plannedItr->second : nullptr;
 
     struct Candidate
     {
@@ -604,6 +626,7 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
 
             float minChaserTime = std::numeric_limits<float>::max();
             float crowdSum = 0.0f;
+            float minCrowdContribution = 0.0f;
             for (UnitTrack const& enemy : truth.OpponentsOf(state.team))
             {
                 if (!enemy.alive)
@@ -634,19 +657,32 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
                     enemyTime = std::max(enemyTime, eTheta * enemyRing / std::max(enemy.runSpeed, 0.1f));
                 }
 
-                minChaserTime = std::min(minChaserTime, enemyTime);
-                crowdSum += std::max(0.0f, CROWD_HORIZON_SEC - enemyTime);
+                // A19a: she stands at the candidate AT release — a CC'd
+                // enemy's crowding time is travel-only.
+                float const crowdContribution =
+                    std::max(0.0f, CROWD_HORIZON_SEC - (enemyTime - ccdSec));
+                crowdSum += crowdContribution;
+
+                if (enemyTime < minChaserTime)
+                {
+                    minChaserTime = enemyTime;
+                    minCrowdContribution = crowdContribution;
+                }
             }
 
             // The nearest threat is already the min itself — crowding
             // charges only the OTHERS, so a lone chaser costs nothing extra.
-            if (minChaserTime < std::numeric_limits<float>::max())
-                crowdSum -= std::max(0.0f, CROWD_HORIZON_SEC - minChaserTime);
+            crowdSum -= minCrowdContribution;
 
             float const onward = onwardFor(pillar, bearings[b], pillar.centre.GetExactDist2d(&hide), rawArrival);
 
+            // A19b: the standing destination holds ties.
+            float const incumbency = lastPlanned && lastPlanned->GetExactDist2d(&hide) <= INCUMBENT_RADIUS
+                ? INCUMBENT_BONUS_SEC
+                : 0.0f;
+
             float const score = minChaserTime - travel + denialFor(hide, travel) - CROWD_WEIGHT * crowdSum
-                + ONWARD_WEIGHT * onward;
+                + ONWARD_WEIGHT * onward + incumbency;
             if (!candidates[i].found || score > candidates[i].score)
             {
                 candidates[i].found = true;
