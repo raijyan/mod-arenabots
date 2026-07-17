@@ -56,6 +56,7 @@ private:
         uint32 committed = 0xFFFFFFFF;
         uint32 pending = 0xFFFFFFFF;
         uint8 pendingTicks = 0;
+        int8 ringDir = 0;       // current rotation direction on the hugged ring (+1 ccw / -1 cw)
     };
 
     std::unordered_map<ObjectGuid, CoverState> _cover;

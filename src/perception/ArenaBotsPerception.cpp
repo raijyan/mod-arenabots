@@ -57,6 +57,7 @@ void Perception::Refresh(Map* map, Roster const& /*roster*/)
         track.runSpeed = player->GetSpeed(MOVE_RUN);
         track.healthPct = player->GetHealthPct() / 100.0f;
         track.alive = player->IsAlive();
+        track.ccd = player->HasUnitState(UNIT_STATE_LOST_CONTROL);
         track.stealthed = player->HasStealthAura();
 
         auto hist = _history.find(track.guid);

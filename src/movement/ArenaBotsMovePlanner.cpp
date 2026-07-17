@@ -77,6 +77,27 @@ constexpr float DENIAL_WEIGHT_SEC = 2.5f;
 constexpr float DENIAL_LEAD_CAP_SEC = 1.0f;
 constexpr uint32 HUG_RING_SAMPLES = 12;
 
+// A CC'd chaser (feared/stunned) cannot pursue for a while: its pursuit
+// times are discounted by this much, its sightlines earn no denial, and it
+// cannot cut a transit. Field report: post-scream she ran TOWARD the last
+// unfeared chaser, because blocking the two harmlessly fleeing units still
+// paid full denial and their positions still dominated min-chaser-time.
+constexpr float CC_PURSUIT_DISCOUNT_SEC = 3.0f;
+
+// Direction hysteresis on the hugged ring (old paid-for rule, relearned:
+// near-equal spatial candidates need direction commitment): reversing the
+// current rotation direction costs this much. Kills the back-and-forth
+// along adjacent walls that kept gathering the melee back onto her.
+constexpr float REVERSAL_PENALTY_SEC = 0.75f;
+constexpr float DIRECTION_DEADZONE_RAD = 0.3f;
+
+// Arc exposure: a ring rotation INTO a wrapping chaser was the one leg
+// type with no exposure pricing. A trailing conga-follower must NOT read
+// as a cut (he arrives just after her at every sample by construction), so
+// arcs only count samples an enemy reaches genuinely FIRST.
+constexpr float ARC_SAMPLE_RAD = 0.5f;
+constexpr float ARC_CUT_LEAD_SEC = 0.15f;
+
 // The hide point a pillar offers at a bearing: vmap-probe the true surface
 // (the table radii are hints; pillars are square) and stand HIDE_GAP off it.
 Position HidePointAt(Perception const& truth, CoverObject const& pillar, float bearing)
@@ -159,17 +180,21 @@ MoveOrder MovePlanner::PlanChase(Player* bot, BotState const& state, Perception 
 // The runner (sim: computeBlueTarget) — one hide point per pillar, scored.
 MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception const& truth)
 {
+    // The threat anchor is the nearest chaser that can actually act — a
+    // feared unit sprinting past her must not steer the opposite-bearing.
     UnitTrack const* nearest = nullptr;
     float nearestDist = std::numeric_limits<float>::max();
+    bool nearestCcd = true;
     for (UnitTrack const& enemy : truth.OpponentsOf(state.team))
     {
         if (!enemy.alive)
             continue;
         float const d = bot->GetExactDist2d(&enemy.pos);
-        if (d < nearestDist)
+        if ((nearestCcd && !enemy.ccd) || (d < nearestDist && enemy.ccd == nearestCcd))
         {
             nearestDist = d;
             nearest = &enemy;
+            nearestCcd = enemy.ccd;
         }
     }
     if (!nearest)
@@ -219,6 +244,7 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
         bool found = false;
         Position hide;
         float score = -std::numeric_limits<float>::max();
+        float dThetaSigned = 0.0f;      // hugged pillar only: signed ring arc to this candidate
     };
     std::vector<Candidate> candidates(cover->objects.size());
 
@@ -238,7 +264,7 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
         uint32 blocked = 0;
         for (UnitTrack const& enemy : truth.OpponentsOf(state.team))
         {
-            if (!enemy.alive)
+            if (!enemy.alive || enemy.ccd)      // a feared unit's sightline is worthless to block
                 continue;
             ++total;
             Position const led(enemy.pos.GetPositionX() + enemy.vx * lead,
@@ -290,6 +316,7 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
 
             // The sim's terms plus denial, all in seconds.
             float travel;
+            float dThetaSigned = 0.0f;
             if (i == huggedIndex)
             {
                 // Ring arc around her own stone: |Δbearing| × ring radius —
@@ -297,10 +324,43 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
                 float const ringRadius = std::max(pillar.centre.GetExactDist2d(&hide), huggedDist);
                 float const botBearing = std::atan2(bot->GetPositionY() - pillar.centre.GetPositionY(),
                                                     bot->GetPositionX() - pillar.centre.GetPositionX());
-                float dTheta = std::fabs(bearings[b] - botBearing);
-                while (dTheta > float(M_PI))
-                    dTheta = std::fabs(dTheta - 2.0f * float(M_PI));
+                dThetaSigned = std::remainder(bearings[b] - botBearing, 2.0f * float(M_PI));
+                float const dTheta = std::fabs(dThetaSigned);
                 travel = dTheta * ringRadius / botSpeed;
+
+                // Reversing the standing rotation direction must pay for
+                // itself — near-ties otherwise shuttle her back and forth
+                // along the wall while the pack regroups on top of her.
+                if (coverState.ringDir != 0 && dTheta > DIRECTION_DEADZONE_RAD
+                    && (dThetaSigned > 0.0f ? 1 : -1) != coverState.ringDir)
+                    travel += REVERSAL_PENALTY_SEC;
+
+                // Arc exposure: samples along the wrap that a live chaser
+                // reaches genuinely FIRST are cuts — rotating into an
+                // oncoming wrapper is no longer free. The conga-follower
+                // behind her arrives just AFTER her everywhere and counts
+                // nowhere.
+                uint32 const arcSamples = std::max(1u, uint32(dTheta / ARC_SAMPLE_RAD));
+                for (uint32 a = 1; a <= arcSamples; ++a)
+                {
+                    float const ang = botBearing + dThetaSigned * float(a) / float(arcSamples);
+                    float const sx = pillar.centre.GetPositionX() + std::cos(ang) * ringRadius;
+                    float const sy = pillar.centre.GetPositionY() + std::sin(ang) * ringRadius;
+                    float const herTime = dTheta * float(a) / float(arcSamples) * ringRadius / botSpeed;
+
+                    for (UnitTrack const& enemy : truth.OpponentsOf(state.team))
+                    {
+                        if (!enemy.alive || enemy.ccd)
+                            continue;
+                        float const dx2 = sx - enemy.pos.GetPositionX();
+                        float const dy2 = sy - enemy.pos.GetPositionY();
+                        if (std::sqrt(dx2 * dx2 + dy2 * dy2) / std::max(enemy.runSpeed, 0.1f) < herTime - ARC_CUT_LEAD_SEC)
+                        {
+                            travel += dTheta / float(arcSamples) * ringRadius / botSpeed * EXPOSURE_WEIGHT;
+                            break;
+                        }
+                    }
+                }
             }
             else
             {
@@ -323,7 +383,7 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
 
                     for (UnitTrack const& enemy : truth.OpponentsOf(state.team))
                     {
-                        if (!enemy.alive)
+                        if (!enemy.alive || enemy.ccd)      // a feared unit cuts nothing
                             continue;
                         float const dx2 = sx - enemy.pos.GetPositionX();
                         float const dy2 = sy - enemy.pos.GetPositionY();
@@ -344,6 +404,8 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
                     continue;
 
                 float enemyTime = enemy.pos.GetExactDist2d(&hide) / std::max(enemy.runSpeed, 0.1f);
+                if (enemy.ccd)
+                    enemyTime += CC_PURSUIT_DISCOUNT_SEC;   // feared/stunned: cannot pursue for a while
 
                 // A chaser on this pillar's ring must WRAP to the candidate
                 // like she does — straight-line time through the stone
@@ -370,6 +432,7 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
                 candidates[i].found = true;
                 candidates[i].hide = hide;
                 candidates[i].score = score;
+                candidates[i].dThetaSigned = dThetaSigned;
             }
         }
 
@@ -423,6 +486,13 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
     }
     else
         coverState.pendingTicks = 0;
+
+    // Standing rotation direction: set while genuinely wrapping, kept
+    // through micro-adjustments inside the dead zone.
+    if (chosen == huggedIndex && std::fabs(candidates[chosen].dThetaSigned) > DIRECTION_DEADZONE_RAD)
+        coverState.ringDir = candidates[chosen].dThetaSigned > 0.0f ? 1 : -1;
+    else if (chosen != huggedIndex)
+        coverState.ringDir = 0;
 
     MoveOrder best;
     best.active = true;

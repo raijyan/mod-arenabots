@@ -47,6 +47,7 @@ struct UnitTrack
     float runSpeed = 7.0f;
     float healthPct = 1.0f;
     bool alive = true;
+    bool ccd = false;           // feared/stunned/confused — cannot pursue or act
     bool stealthed = false;
 };
 
