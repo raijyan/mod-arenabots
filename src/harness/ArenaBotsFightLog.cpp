@@ -81,12 +81,14 @@ void FightLog::Tick(uint32 tickNo, std::span<BotTickRecord const> records)
         _out << Acore::StringFormat(
             "{{\"name\":\"{}\",\"obj\":\"{}\",\"x\":{:.2f},\"y\":{:.2f},\"z\":{:.2f},"
             "\"dx\":{:.2f},\"dy\":{:.2f},\"dz\":{:.2f},\"active\":{},\"mm\":{},"
-            "\"orders\":{},\"reasserts\":{},\"nearest\":{:.2f},\"farthest\":{:.2f},\"los\":{},\"enemies\":{}}}",
+            "\"orders\":{},\"reasserts\":{},\"nearest\":{:.2f},\"farthest\":{:.2f},\"los\":{},\"enemies\":{},"
+            "\"hp\":{:.2f},\"ttd\":{:.1f}}}",
             EscapeJson(rec.name), rec.objective,
             rec.pos.GetPositionX(), rec.pos.GetPositionY(), rec.pos.GetPositionZ(),
             rec.orderedDest.GetPositionX(), rec.orderedDest.GetPositionY(), rec.orderedDest.GetPositionZ(),
             rec.orderActive, rec.mmType, rec.ordersIssued, rec.reasserts,
-            rec.nearestEnemyDist, rec.farthestEnemyDist, rec.enemiesWithLoS, rec.enemiesTotal);
+            rec.nearestEnemyDist, rec.farthestEnemyDist, rec.enemiesWithLoS, rec.enemiesTotal,
+            rec.healthPct, std::min(rec.ttdSec, 3600.0f));
 
         uint32& peak = _peakReasserts[rec.name];
         peak = std::max(peak, rec.reasserts);

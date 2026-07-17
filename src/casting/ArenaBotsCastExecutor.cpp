@@ -8,6 +8,8 @@
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "StringFormat.h"
 
 namespace Arenabots
@@ -36,6 +38,14 @@ void CastExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
     // to fix.
     if (target != bot)
         bot->SetFacingToObject(target);
+
+    // Cast-time spells interrupt on movement: plant first. The move
+    // executor holds while UNIT_STATE_CASTING and forgives the resume, so
+    // the stand-still lasts exactly the cast the planner's safety window
+    // budgeted for.
+    if (SpellInfo const* info = sSpellMgr->GetSpellInfo(order.cast.spellId))
+        if (info->CalcCastTime() > 0)
+            bot->StopMoving();
 
     SpellCastResult const result = bot->CastSpell(target, order.cast.spellId, false);
 

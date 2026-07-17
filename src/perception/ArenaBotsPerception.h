@@ -22,6 +22,7 @@
 #include "ObjectGuid.h"
 #include "Position.h"
 
+#include <deque>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -52,6 +53,12 @@ struct UnitTrack
     bool stealthed = false;
     bool closerReady = false;   // a gap closer (Charge/Intercept) is armed: inside its
                                 // window with LoS this unit moves at flight time, not run time
+
+    // The death clock (Mike: scream value = seconds bought vs seconds to
+    // live): NET health loss rate over a short window — heals count against
+    // it, because net is what kills you.
+    float dps = 0.0f;
+    float ttdSec = 3600.0f;     // health / net dps; effectively-infinite when not dying
 };
 
 class Perception
@@ -85,8 +92,15 @@ private:
         uint32 timeMs = 0;
     };
 
+    struct HealthPoint
+    {
+        uint32 timeMs = 0;
+        uint64 health = 0;
+    };
+
     std::vector<UnitTrack> _teams[2];
     std::unordered_map<ObjectGuid, History> _history;
+    std::unordered_map<ObjectGuid, std::deque<HealthPoint>> _healthHist;
     CoverMap const* _cover = nullptr;
     Map* _map = nullptr;
 };

@@ -52,6 +52,11 @@ struct BotTickRecord
     float farthestEnemyDist = -1.0f;
     uint32 enemiesWithLoS = 0;
     uint32 enemiesTotal = 0;
+
+    // The death clock: hp% and net-dps-derived time-to-die (ttd capped in
+    // the writer — 3600 means "not dying").
+    float healthPct = 1.0f;
+    float ttdSec = 3600.0f;
 };
 
 class FightLog

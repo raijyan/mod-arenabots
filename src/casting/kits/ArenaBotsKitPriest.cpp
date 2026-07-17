@@ -33,6 +33,8 @@
 #include "Player.h"
 #include "SharedDefines.h"
 
+#include <cstdio>
+
 namespace Arenabots
 {
 
@@ -42,6 +44,41 @@ namespace
     // so latency and the next 50ms of chaser movement can't waste the cast.
     constexpr float SCREAM_RADIUS = 7.0f;
     constexpr uint32 SCREAM_MIN_VICTIMS = 2;
+
+    constexpr uint32 SPELL_PW_SHIELD_R1 = 17;
+    constexpr uint32 SPELL_RENEW_R1 = 139;
+    constexpr uint32 SPELL_FLASH_HEAL_R1 = 2061;
+    constexpr uint32 AURA_WEAKENED_SOUL = 6788;
+
+    // The death clock thresholds (Mike: scream value = seconds bought vs
+    // "if I don't get them off me RIGHT NOW I'm dead in seconds").
+    constexpr float PANIC_TTD_SEC = 4.0f;
+
+    // Hard casts happen only inside a paid-for safety window: every live
+    // threat far enough that the cast finishes before contact, or CC'd
+    // past the cast's end.
+    constexpr float SAFE_CAST_ENEMY_DIST = 15.0f;
+    constexpr uint32 SAFE_CAST_CC_MS = 2000;
+
+    UnitTrack const* SelfTrack(KitContext const& ctx)
+    {
+        return ctx.view->truth ? ctx.view->truth->Track(ctx.self->GetGUID()) : nullptr;
+    }
+
+    char const* SafeCastWindow(KitContext const& ctx)
+    {
+        Perception const* truth = ctx.view->truth;
+        if (!truth)
+            return "no-perception";
+        for (UnitTrack const& enemy : truth->OpponentsOf(ctx.team))
+        {
+            if (!enemy.alive || enemy.ccdRemainingMs >= SAFE_CAST_CC_MS)
+                continue;
+            if (ctx.self->GetExactDist2d(&enemy.pos) < SAFE_CAST_ENEMY_DIST)
+                return "unsafe";
+        }
+        return nullptr;
+    }
 
     // The sim's scare rule: fires only when it can hit TWO+ chasers at once
     // — each within range AND in the caster's line of sight. (Mike: later
@@ -79,9 +116,83 @@ namespace
         return ctx.self->GetGUID();     // self-anchored PBAoE
     }
 
+    // The panic clause (Mike's single-target scream, now with the metric it
+    // was waiting for): ONE victim is enough when the death clock says the
+    // melee on her kills her in seconds — the fear buys back exactly the
+    // seconds TTD says she lacks.
+    char const* ScreamPanicUsable(KitContext const& ctx)
+    {
+        if (char const* reason = OffCooldown(ctx))
+            return reason;
+
+        UnitTrack const* self = SelfTrack(ctx);
+        if (!self)
+            return "no-perception";
+        if (self->ttdSec >= PANIC_TTD_SEC)
+        {
+            static char reason[24];
+            std::snprintf(reason, sizeof(reason), "ttd:%.0fs", self->ttdSec > 999.0f ? 999.0f : self->ttdSec);
+            return reason;
+        }
+
+        Perception const* truth = ctx.view->truth;
+        for (UnitTrack const& enemy : truth->OpponentsOf(ctx.team))
+            if (enemy.alive && !enemy.ccd && ctx.self->GetExactDist2d(&enemy.pos) <= SCREAM_RADIUS
+                && truth->RayLoS(ctx.self->GetPosition(), enemy.pos))
+                return nullptr;
+        return "victims:0";
+    }
+
+    char const* ShieldUsable(KitContext const& ctx)
+    {
+        if (char const* reason = OffCooldown(ctx))
+            return reason;
+        if (ctx.self->HasAura(AURA_WEAKENED_SOUL))
+            return "weakened-soul";
+        if (ctx.self->HasAura(ctx.spellId))
+            return "active";
+
+        UnitTrack const* self = SelfTrack(ctx);
+        if (self && self->dps <= 0.0f && self->healthPct >= 0.99f)
+            return "no-pressure";
+        return nullptr;
+    }
+
+    char const* RenewUsable(KitContext const& ctx)
+    {
+        if (char const* reason = OffCooldown(ctx))
+            return reason;
+        if (ctx.self->HasAura(ctx.spellId))
+            return "active";
+        if (ctx.self->GetHealthPct() >= 90.0f)
+            return "healthy";
+        return nullptr;
+    }
+
+    char const* FlashHealUsable(KitContext const& ctx)
+    {
+        if (char const* reason = OffCooldown(ctx))
+            return reason;
+        if (ctx.self->GetHealthPct() >= 75.0f)
+            return "healthy";
+        return SafeCastWindow(ctx);
+    }
+
+    ObjectGuid SelfTarget(KitContext const& ctx)
+    {
+        return ctx.self->GetGUID();
+    }
+
+    // Scream stays on top (both entries — the un-pincer and the panic
+    // clause), then the instant mitigation, then the safety-window hard
+    // heal, then the ticking filler.
     KitEntry const PRIEST[] =
     {
-        { "PsychicScream", 8122, &ScreamUsable, &ScreamTarget, KIT_PBAOE_SCAN_BOTH_SLOTS },
+        { "PsychicScream",      8122,               &ScreamUsable,      &ScreamTarget, KIT_PBAOE_SCAN_BOTH_SLOTS },
+        { "PsychicScreamPanic", 8122,               &ScreamPanicUsable, &ScreamTarget, KIT_PBAOE_SCAN_BOTH_SLOTS },
+        { "PowerWordShield",    SPELL_PW_SHIELD_R1, &ShieldUsable,      &SelfTarget,   0 },
+        { "FlashHeal",          SPELL_FLASH_HEAL_R1, &FlashHealUsable,  &SelfTarget,   0 },
+        { "Renew",              SPELL_RENEW_R1,     &RenewUsable,       &SelfTarget,   0 },
     };
 
     Kit const KIT{ "priest", PRIEST };

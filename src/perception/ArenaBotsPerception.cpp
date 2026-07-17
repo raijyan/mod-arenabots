@@ -26,6 +26,9 @@ constexpr float EYE_HEIGHT = 2.0f;
 
 // Approach rays for occupiability start this far out from the candidate.
 constexpr float APPROACH_DIST = 2.0f;
+
+// Net-dps window for the death clock.
+constexpr uint32 TTD_WINDOW_MS = 3000;
 }
 
 void Perception::Refresh(Map* map, Roster const& /*roster*/)
@@ -92,6 +95,26 @@ void Perception::Refresh(Map* map, Roster const& /*roster*/)
             bool const interceptArmed = player->GetPower(POWER_RAGE) >= 100
                 && anyRankArmed({ 20252, 20616, 20617, 25272, 25275 });
             track.closerReady = chargeArmed || interceptArmed;
+        }
+
+        // The death clock: net health-loss rate across TTD_WINDOW_MS. Short
+        // enough to react inside one fear's worth of time, long enough that
+        // a single big hit doesn't read as sustained dps.
+        {
+            auto& hh = _healthHist[track.guid];
+            hh.push_back({ nowMs, player->GetHealth() });
+            while (hh.size() > 1 && getMSTimeDiff(hh.front().timeMs, nowMs) > TTD_WINDOW_MS)
+                hh.pop_front();
+            if (hh.size() > 1)
+            {
+                float const dt = float(getMSTimeDiff(hh.front().timeMs, nowMs)) / float(IN_MILLISECONDS);
+                int64 const lost = int64(hh.front().health) - int64(player->GetHealth());
+                if (dt >= 0.5f && lost > 0)
+                {
+                    track.dps = float(lost) / dt;
+                    track.ttdSec = float(player->GetHealth()) / track.dps;
+                }
+            }
         }
 
         auto hist = _history.find(track.guid);

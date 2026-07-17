@@ -97,6 +97,16 @@ void ArenaBrain::Think()
         {
             _moveExec.Execute(bot, state.order, _log);
             _castExec.Execute(bot, state.order, _log);                     // GATE 2
+
+            // Chasers fight with their hands too: keep the melee swing loop
+            // on the focus — real damage in makes the runner's death clock
+            // (and the scream's value) mean something, and swings feed the
+            // warriors' rage economy. Movement stays OURS; Attack() only
+            // sets the victim and swing timer.
+            if (state.directive.objective == Objective::KILL && !bot->HasUnitState(UNIT_STATE_LOST_CONTROL))
+                if (Player* focus = ObjectAccessor::FindPlayer(state.directive.focus))
+                    if (focus->IsInWorld() && focus->IsAlive() && bot->GetVictim() != focus)
+                        bot->Attack(focus, true);
         }
 
         if (logging)
@@ -124,6 +134,9 @@ BotTickRecord ArenaBrain::MakeRecord(Player* bot, BotState const& state)
     rec.firedKitEntry = state.order.cast.kitEntry;
     rec.ordersIssued = state.order.ordersIssued;
     rec.reasserts = state.order.reasserts;
+    rec.healthPct = bot->GetHealthPct() / 100.0f;
+    if (UnitTrack const* self = _perception.Track(bot->GetGUID()))
+        rec.ttdSec = self->ttdSec;
 
     for (UnitTrack const& enemy : _perception.OpponentsOf(state.team))
     {

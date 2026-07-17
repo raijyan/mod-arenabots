@@ -34,6 +34,16 @@ void MoveExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
         return;
     }
 
+    // A hard cast in progress owns her feet: a move order would cancel it,
+    // and the cast executor only starts one the planner's safety window
+    // paid for. Reuses the lost-control forgiveness so the resume re-issue
+    // is not counted as a reassert.
+    if (bot->HasUnitState(UNIT_STATE_CASTING))
+    {
+        order.lostControl = true;
+        return;
+    }
+
     MotionMaster* mm = bot->GetMotionMaster();
 
     // Read-back: is our last physical order still standing? (design §3
