@@ -14,12 +14,16 @@
  * CAST-PICK log line (what fired + why everything above it didn't) falls
  * out of the data for free.
  *
- * Kits live in casting/kits/, one file per class/spec (10 classes = 10
- * files — the old attempt's trigger/action sprawl is explicitly rejected),
- * registered explicitly via RegisterAllKits (see below). The source
- * material is docs/wotlk-*-gladiator-guide.md: §3 kit buckets are the
- * entry pool, §5 escalation ladders and §4 weave/DR/mana rules are the
- * conditions.
+ * Kits live in casting/kits/, one file per kit, registered explicitly via
+ * RegisterAllKits (see below); one flat table per kit is the whole format
+ * — the old attempt's trigger/action sprawl is explicitly rejected. The
+ * registry key is (class, spec), but no spec resolver exists yet: lookups
+ * pass spec 0, so in practice each class has ONE kit and the spec slot is
+ * reserved (WotLK is 10 classes x 3 trees; the flagship arena specs get
+ * real kits first, a talent-tree resolver arrives with gate 5). The
+ * source material is docs/wotlk-*-gladiator-guide.md: §3 kit buckets are
+ * the entry pool, §5 escalation ladders and §4 weave/DR/mana rules are
+ * the conditions.
  */
 
 #include "ArenaBotsDirectives.h"
