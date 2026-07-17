@@ -30,8 +30,15 @@ constexpr float HIDE_GAP = 1.0f;
 // begins in guaranteed-clear air on every bearing.
 constexpr float PROBE_START = 3.0f;
 
-// Sim's +50px stay-put bonus, converted to score units (seconds of travel).
-constexpr float HYSTERESIS_SEC = 0.5f;
+// Stay-put bonus in score units (seconds of travel). FINDING A3 raised it
+// from the sim's 0.38s equivalent: with destination-only scoring a far
+// pillar scores near-neutral (the chaser follows HER, so min-chaser-time ≈
+// travel for every candidate) and a small perturbation flips the argmax.
+constexpr float HYSTERESIS_SEC = 1.0f;
+
+// A bot within this many yards outside a pillar's corner extent is "hugging"
+// it: its hide point is reached by walking the ring, not by a straight dash.
+constexpr float HUG_RANGE = 4.0f;
 
 // Bearing offsets (radians) tried in order when the exact opposite point
 // fails RayOccupiable — ring samples sliding around the pillar face.
@@ -124,8 +131,30 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
     }
 
     float const botSpeed = std::max(bot->GetSpeed(MOVE_RUN), 0.1f);
+
+    // FINDING A3: which pillar is she physically hugging? Its hide point is
+    // reached by walking the ring around the stone — a cheap arc — never by
+    // the straight line, so it must not eat the open-field detour penalty
+    // (that penalty is what launched the 58yd suicide run off a working
+    // pillar in the first live match). The hugged pillar also anchors the
+    // hysteresis: with a glued chaser every candidate scores near-equal and
+    // a last-winner anchor flaps.
+    uint32 huggedIndex = std::numeric_limits<uint32>::max();
+    float huggedDist = std::numeric_limits<float>::max();
+    for (uint32 i = 0; i < cover->objects.size(); ++i)
+    {
+        float const d = bot->GetExactDist2d(&cover->objects[i].centre);
+        if (d <= cover->objects[i].cornerRadius + HIDE_GAP + HUG_RANGE && d < huggedDist)
+        {
+            huggedDist = d;
+            huggedIndex = i;
+        }
+    }
+
     auto itr = _currentCover.find(bot->GetGUID());
-    uint32 const currentCover = itr != _currentCover.end() ? itr->second : std::numeric_limits<uint32>::max();
+    uint32 const anchorIndex = huggedIndex != std::numeric_limits<uint32>::max()
+        ? huggedIndex
+        : (itr != _currentCover.end() ? itr->second : std::numeric_limits<uint32>::max());
 
     MoveOrder best;
     float bestScore = -std::numeric_limits<float>::max();
@@ -154,9 +183,29 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
             continue;
 
         // The sim's three terms, in seconds.
-        float travel = bot->GetExactDist2d(&hide) / botSpeed;
-        if (!truth.RayLoS(bot->GetPosition(), hide))
-            travel += (pillar.flatRadius * 2.0f) * 1.5f / botSpeed;     // sim: +BLOCK*1.5 detour when the straight run is blocked
+        float travel;
+        if (i == huggedIndex)
+        {
+            // Ring arc around her own stone: |Δbearing| × ring radius. Her
+            // own hide point is USUALLY around a corner (it sits opposite
+            // the chaser by construction) — that is a few yards of wrap,
+            // not a detour.
+            float const ringRadius = std::max(pillar.centre.GetExactDist2d(&hide), huggedDist);
+            float const botBearing = std::atan2(bot->GetPositionY() - pillar.centre.GetPositionY(),
+                                                bot->GetPositionX() - pillar.centre.GetPositionX());
+            float const hideBearing = std::atan2(hide.GetPositionY() - pillar.centre.GetPositionY(),
+                                                 hide.GetPositionX() - pillar.centre.GetPositionX());
+            float dTheta = std::fabs(hideBearing - botBearing);
+            if (dTheta > float(M_PI))
+                dTheta = 2.0f * float(M_PI) - dTheta;
+            travel = dTheta * ringRadius / botSpeed;
+        }
+        else
+        {
+            travel = bot->GetExactDist2d(&hide) / botSpeed;
+            if (!truth.RayLoS(bot->GetPosition(), hide))
+                travel += (pillar.flatRadius * 2.0f) * 1.5f / botSpeed;  // sim: +BLOCK*1.5 detour when the straight run is blocked
+        }
 
         float minChaserTime = std::numeric_limits<float>::max();
         for (UnitTrack const& enemy : truth.OpponentsOf(state.team))
@@ -167,7 +216,7 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
         }
 
         float score = minChaserTime - travel;
-        if (i == currentCover)
+        if (i == anchorIndex)
             score += HYSTERESIS_SEC;
 
         if (score > bestScore)

@@ -6,6 +6,7 @@
 
 #include "ArenaBotsBridge.h"
 #include "Battleground.h"
+#include "BattlegroundMgr.h"
 #include "Config.h"
 #include "Log.h"
 #include "MotionMaster.h"
@@ -135,6 +136,7 @@ void BrainMgr::OnArenaStart(Battleground* bg)
     LOG_INFO("arenabots", "brainmgr: match brain LIVE on instance {} — {}", bg->GetInstanceID(), notes);
 
     _brains[bg->GetInstanceID()] = std::move(brain);
+    _matchTypes[bg->GetInstanceID()] = uint32(bg->GetBgTypeID());
     _pending.erase(pend);
 }
 
@@ -156,7 +158,28 @@ void BrainMgr::OnArenaEnd(Battleground* bg)
 
     brain->CloseFightLog();
     _brains.erase(itr);
+    _matchTypes.erase(bg->GetInstanceID());
     LOG_INFO("arenabots", "brainmgr: match brain retired on instance {}", bg->GetInstanceID());
+}
+
+uint32 BrainMgr::EndDrillMatches()
+{
+    // EndBattleground fires OnBattlegroundEnd synchronously, which mutates
+    // _brains/_matchTypes — walk a copy.
+    std::vector<std::pair<uint32, uint32>> live(_matchTypes.begin(), _matchTypes.end());
+
+    uint32 ended = 0;
+    for (auto const& [instanceId, typeId] : live)
+    {
+        Battleground* bg = sBattlegroundMgr->GetBattleground(instanceId, BattlegroundTypeId(typeId));
+        if (!bg || bg->GetStatus() == STATUS_WAIT_LEAVE)
+            continue;
+
+        LOG_INFO("arenabots", "brainmgr: force-ending drill match on instance {} (draw)", instanceId);
+        bg->EndBattleground(TEAM_NEUTRAL);
+        ++ended;
+    }
+    return ended;
 }
 
 } // namespace Arenabots

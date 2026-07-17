@@ -50,6 +50,10 @@ public:
     void OnArenaStart(Battleground* bg);
     void OnArenaEnd(Battleground* bg);
 
+    // .arenabots endmatch — force every live brain-run match to a draw (a
+    // no-combat drill never ends on its own). Returns matches ended.
+    uint32 EndDrillMatches();
+
     [[nodiscard]] bool IsEnabled() const { return _enabled; }
 
 private:
@@ -64,6 +68,7 @@ private:
     std::unique_ptr<ArenaBrain> _drillBrain;
     std::unordered_map<uint32 /*bg instance id*/, std::unique_ptr<ArenaBrain>> _brains;
     std::unordered_map<uint32 /*bg instance id*/, PendingMatch> _pending;
+    std::unordered_map<uint32 /*bg instance id*/, uint32 /*BattlegroundTypeId*/> _matchTypes;
 };
 
 } // namespace Arenabots

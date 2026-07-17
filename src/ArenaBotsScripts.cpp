@@ -92,6 +92,7 @@ public:
             { "stop",    HandleStopCommand,            SEC_PLAYER, Console::No },
             { "status",  HandleStatusCommand,          SEC_PLAYER, Console::No },
             { "drill",   Arenabots::HandleDrillCommand, SEC_PLAYER, Console::No },
+            { "endmatch", HandleEndMatchCommand,       SEC_PLAYER, Console::No },
         };
 
         static ChatCommandTable commandTable =
@@ -157,6 +158,18 @@ public:
     static bool HandleStatusCommand(ChatHandler* handler)
     {
         sArenaBrainMgr->DrillBrain()->ReportStatus(handler);
+        return true;
+    }
+
+    // A no-combat drill never ends on its own — force the draw, which runs
+    // the normal teardown (release bots, resume playerbots, close the log).
+    static bool HandleEndMatchCommand(ChatHandler* handler)
+    {
+        uint32 const ended = sArenaBrainMgr->EndDrillMatches();
+        if (ended)
+            handler->PSendSysMessage("ArenaBrain: ended {} drill match(es) in a draw — fight log closed.", ended);
+        else
+            handler->SendSysMessage("ArenaBrain: no live drill match to end.");
         return true;
     }
 };
