@@ -38,6 +38,7 @@
 #include "WorldSession.h"
 
 #include <algorithm>
+#include <cctype>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -49,7 +50,8 @@ namespace
 {
 
 bool DrillAttempt(Player* commander, std::vector<std::string> const& enemyNames,
-                  std::vector<std::string> const& allyNames, bool commanderPlays, uint8 attempt);
+                  std::vector<std::string> const& allyNames, bool commanderPlays, bool commanderChases,
+                  uint8 attempt);
 
 constexpr uint8 DRILL_MAX_ATTEMPTS = 8;        // x2s = ~16s of login grace
 constexpr uint32 DRILL_RETRY_DELAY_MS = 2000;
@@ -97,9 +99,9 @@ class RetryOperation : public PlayerbotOperation
 {
 public:
     RetryOperation(ObjectGuid commanderGuid, std::vector<std::string> enemyNames, std::vector<std::string> allyNames,
-                   bool commanderPlays, uint8 attempt)
+                   bool commanderPlays, bool commanderChases, uint8 attempt)
         : _commanderGuid(commanderGuid), _enemyNames(std::move(enemyNames)), _allyNames(std::move(allyNames)),
-          _commanderPlays(commanderPlays), _attempt(attempt)
+          _commanderPlays(commanderPlays), _commanderChases(commanderChases), _attempt(attempt)
     {
     }
 
@@ -109,7 +111,7 @@ public:
         if (!commander || !commander->IsInWorld())
             return true;
 
-        return DrillAttempt(commander, _enemyNames, _allyNames, _commanderPlays, _attempt);
+        return DrillAttempt(commander, _enemyNames, _allyNames, _commanderPlays, _commanderChases, _attempt);
     }
 
     ObjectGuid GetBotGuid() const override { return _commanderGuid; }
@@ -121,6 +123,7 @@ private:
     std::vector<std::string> _enemyNames;
     std::vector<std::string> _allyNames;
     bool _commanderPlays;
+    bool _commanderChases;
     uint8 _attempt;
 };
 
@@ -201,11 +204,12 @@ private:
 };
 
 bool DrillAttempt(Player* commander, std::vector<std::string> const& enemyNames,
-                  std::vector<std::string> const& allyNames, bool commanderPlays, uint8 attempt)
+                  std::vector<std::string> const& allyNames, bool commanderPlays, bool commanderChases,
+                  uint8 attempt)
 {
     ChatHandler chat(commander->GetSession());
 
-    if (commanderPlays && (commander->InBattleground() || commander->InBattlegroundQueue()))
+    if ((commanderPlays || commanderChases) && (commander->InBattleground() || commander->InBattlegroundQueue()))
     {
         chat.SendSysMessage("arenabots drill: you are already in a battleground or queue - leave first");
         return true;
@@ -290,21 +294,24 @@ bool DrillAttempt(Player* commander, std::vector<std::string> const& enemyNames,
         std::vector<std::string> enemiesCopy = enemyNames;
         std::vector<std::string> alliesCopy = allyNames;
         commander->m_Events.AddEventAtOffset(
-            [commanderGuid, enemiesCopy, alliesCopy, commanderPlays, attempt]()
+            [commanderGuid, enemiesCopy, alliesCopy, commanderPlays, commanderChases, attempt]()
             {
                 PlayerbotWorldThreadProcessor::instance().QueueOperation(std::make_unique<RetryOperation>(
-                    commanderGuid, enemiesCopy, alliesCopy, commanderPlays, uint8(attempt + 1)));
+                    commanderGuid, enemiesCopy, alliesCopy, commanderPlays, commanderChases, uint8(attempt + 1)));
             },
             Milliseconds(DRILL_RETRY_DELAY_MS));
         return true;
     }
 
     // in watch mode the ally side anchors on its own first bot - the
-    // commander is a bystander whose faction and level are irrelevant
+    // commander is a bystander whose faction and level are irrelevant. When
+    // he CHASES he is on the enemy side, so the ally side anchors the same
+    // way and his faction/level are checked against the enemy group instead.
     Player* const anchor = commanderPlays ? commander : allies[0];
 
-    for (size_t i = 1; i < enemies.size(); ++i)
-        if (enemies[i]->GetTeamId() != enemies[0]->GetTeamId())
+    Player* const enemyAnchor = commanderChases ? commander : enemies[0];
+    for (Player* enemy : enemies)
+        if (enemy->GetTeamId() != enemyAnchor->GetTeamId())
         {
             chat.SendSysMessage("arenabots drill: enemy team must be one faction (they share a group)");
             return true;
@@ -344,6 +351,12 @@ bool DrillAttempt(Player* commander, std::vector<std::string> const& enemyNames,
     };
     if (!bracketCheck(enemies) || !bracketCheck(allies))
         return true;
+    if (commanderChases && bracketOf(commander) != anchorBracket)
+    {
+        chat.PSendSysMessage("arenabots drill: you (level {}) are outside {}'s level bracket", commander->GetLevel(),
+                             anchor->GetName());
+        return true;
+    }
 
     auto ungroup = [](Player* p)
     {
@@ -351,9 +364,42 @@ bool DrillAttempt(Player* commander, std::vector<std::string> const& enemyNames,
             g->RemoveMember(p->GetGUID());
     };
 
-    // enemy side: fresh group under the first name
+    // enemy side: fresh group under the first name - unless the commander
+    // chases, then he leads it and the enemy bots join him (his own mind,
+    // their brains: the human-chaser bench)
     Group* enemyGroup = nullptr;
-    if (enemies.size() > 1)
+    if (commanderChases)
+    {
+        enemyGroup = commander->GetGroup();
+        if (enemyGroup && enemyGroup->GetLeaderGUID() != commander->GetGUID())
+        {
+            chat.SendSysMessage("arenabots drill: you must lead your group (or be solo)");
+            return true;
+        }
+        for (Player* enemy : enemies)
+        {
+            if (enemyGroup && enemy->GetGroup() == enemyGroup)
+                continue;
+            ungroup(enemy);
+            if (!enemyGroup)
+            {
+                enemyGroup = new Group();
+                if (!enemyGroup->Create(commander))
+                {
+                    delete enemyGroup;
+                    chat.SendSysMessage("arenabots drill: failed to form your group");
+                    return true;
+                }
+                sGroupMgr->AddGroup(enemyGroup);
+            }
+            if (!enemyGroup->AddMember(enemy))
+            {
+                chat.PSendSysMessage("arenabots drill: could not add {} to your group", enemy->GetName());
+                return true;
+            }
+        }
+    }
+    else if (enemies.size() > 1)
     {
         for (Player* enemy : enemies)
             ungroup(enemy);
@@ -432,7 +478,8 @@ bool DrillAttempt(Player* commander, std::vector<std::string> const& enemyNames,
 
     // bracket from the LARGER side - that's the whole point of a 2v3
     size_t const ourSize = allies.size() + (commanderPlays ? 1 : 0);
-    size_t const largest = std::max(ourSize, enemies.size());
+    size_t const enemySize = enemies.size() + (commanderChases ? 1 : 0);
+    size_t const largest = std::max(ourSize, enemySize);
     uint8 const arenaslot = largest <= 2 ? 0 : (largest <= 3 ? 1 : 2);
 
     // Queue both sides DIRECTLY (bgQueue.AddGroup + status packets, the same
@@ -484,7 +531,7 @@ bool DrillAttempt(Player* commander, std::vector<std::string> const& enemyNames,
         return ginfo;
     };
 
-    GroupQueueInfo* enemyInfo = queueSide(enemies[0], enemyGroup);
+    GroupQueueInfo* enemyInfo = queueSide(commanderChases ? commander : enemies[0], enemyGroup);
     GroupQueueInfo* allyInfo = queueSide(commanderPlays ? commander : allies[0], allyGroup);
 
     // ...then be the matchmaker OURSELVES: create the arena and invite
@@ -544,6 +591,8 @@ bool DrillAttempt(Player* commander, std::vector<std::string> const& enemyNames,
     }
 
     std::string enemyList;
+    if (commanderChases)
+        enemyList = commander->GetName();
     for (Player* enemy : enemies)
         enemyList += (enemyList.empty() ? "" : "+") + enemy->GetName();
     std::string allyList;
@@ -552,18 +601,18 @@ bool DrillAttempt(Player* commander, std::vector<std::string> const& enemyNames,
     for (Player* ally : allies)
         allyList += (allyList.empty() ? "" : "+") + ally->GetName();
 
-    if (commanderPlays)
+    if (commanderPlays || commanderChases)
         chat.PSendSysMessage("arenabots drill: {} ({}) vs {} ({}) - private {} arena created, accept the enter dialog",
-                             allyList, ourSize, enemyList, enemies.size(),
+                             allyList, ourSize, enemyList, enemySize,
                              arenaslot == 0 ? "2v2" : (arenaslot == 1 ? "3v3" : "5v5"));
     else
         chat.PSendSysMessage(
             "arenabots drill: {} ({}) vs {} ({}) - private {} arena created - \".spect spectate {}\" to watch, "
             "\".spect leave\" to exit",
-            allyList, ourSize, enemyList, enemies.size(), arenaslot == 0 ? "2v2" : (arenaslot == 1 ? "3v3" : "5v5"),
+            allyList, ourSize, enemyList, enemySize, arenaslot == 0 ? "2v2" : (arenaslot == 1 ? "3v3" : "5v5"),
             allies[0]->GetName());
     LOG_INFO("arenabots", "DRILL: {} vs {} (slot {}{})", allyList, enemyList, arenaslot,
-             commanderPlays ? "" : ", watch");
+             commanderChases ? ", commander chases" : (commanderPlays ? "" : ", watch"));
     return true;
 }
 
@@ -573,7 +622,9 @@ bool DrillAttempt(Player* commander, std::vector<std::string> const& enemyNames,
 // One-command drill setup: enemy bots regrouped under the first name and
 // queued, commander + "with" allies grouped and queued. With "watch" the
 // commander stays OUT of the match (both sides are bots) and can follow it
-// via the core arena spectator (".spect spectate <name>"). Offline names are
+// via the core arena spectator (".spect spectate <name>"). "me" (or the
+// commander's own name) in the ENEMY list puts him on the chaser side —
+// human hands against the runner's brain. Offline names are
 // force-logged-in (commander's alts under his account, random bots
 // masterless) and the attempt retries until they land. Bracket comes from
 // the LARGER side, so 2v3 queues 3v3 skirmish.
@@ -586,9 +637,17 @@ bool HandleDrillCommand(ChatHandler* handler, char const* args)
         return true;
     }
 
+    auto sameName = [](std::string const& a, std::string const& b)
+    {
+        return a.size() == b.size()
+            && std::equal(a.begin(), a.end(), b.begin(),
+                          [](char x, char y) { return std::tolower(uint8(x)) == std::tolower(uint8(y)); });
+    };
+
     std::vector<std::string> enemyNames;
     std::vector<std::string> allyNames;
     bool watch = false;
+    bool chases = false;
     bool inAllies = false;
     bool leading = true;
     std::istringstream tokens(args ? args : "");
@@ -606,18 +665,30 @@ bool HandleDrillCommand(ChatHandler* handler, char const* args)
             inAllies = token == "with";
             continue;
         }
+        if (!inAllies && (token == "me" || sameName(token, commander->GetName())))
+        {
+            chases = true;
+            continue;
+        }
         (inAllies ? allyNames : enemyNames).push_back(token);
     }
 
-    if (enemyNames.empty() || enemyNames.size() > 5 || allyNames.size() > 4 || (watch && allyNames.empty()))
+    if (watch && chases)
     {
-        handler->SendSysMessage(
-            "usage: .arenabots drill [watch] <enemy1> [enemy2 ...] [with <ally1> ...] "
-            "(watch mode needs a with-list - you are not queued)");
+        handler->SendSysMessage("arenabots drill: you cannot watch and chase - drop one");
         return true;
     }
 
-    return DrillAttempt(commander, enemyNames, allyNames, !watch, 0);
+    if ((enemyNames.empty() && !chases) || enemyNames.size() + (chases ? 1 : 0) > 5 || allyNames.size() > 4
+        || ((watch || chases) && allyNames.empty()))
+    {
+        handler->SendSysMessage(
+            "usage: .arenabots drill [watch] <enemy1|me> [enemy2 ...] [with <ally1> ...] "
+            "(watch mode and chasing yourself both need a with-list)");
+        return true;
+    }
+
+    return DrillAttempt(commander, enemyNames, allyNames, !watch && !chases, chases, 0);
 }
 
 } // namespace Arenabots
