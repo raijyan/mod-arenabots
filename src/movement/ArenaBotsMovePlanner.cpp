@@ -137,6 +137,14 @@ constexpr float ONWARD_WEIGHT = 1.0f;
 // un-CC'd enemy's sightline, so covered routes genuinely undercut naked
 // ones. Destinations already pay/earn sight via denial; onward stays pure
 // time (it is a mobility bonus, not a route).
+//
+// FINDING A17: the THREAT ANCHOR is exempt — a glued chaser sees her no
+// matter what she does, so charging his sightline taxed every movement
+// while the plant paid nothing, and she micro-danced under the pile while
+// the other two walked in (fight-3-1784302101, t=521-761: one glued, two
+// converging over 12 seconds, zero extension legs). Sight prices
+// AVOIDABLE exposure: enemies beyond the first, exactly crowding's
+// exemption logic.
 constexpr float SIGHT_WEIGHT = 0.3f;   // score-seconds per enemy-second of open sightline
 
 // Gentle forward pull on the standing rotation direction: near-parity ties
@@ -503,7 +511,7 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
                         float const ccdSec = float(enemy.ccdRemainingMs) / float(IN_MILLISECONDS);
                         if (!cutHere && enemyTravelTo(enemy, pillar, sx, sy) + ccdSec < herTime - ARC_CUT_LEAD_SEC)
                             cutHere = true;
-                        if (ccdSec <= herTime && truth.RayLoS(sample, enemy.pos))
+                        if (enemy.guid != nearest->guid && ccdSec <= herTime && truth.RayLoS(sample, enemy.pos))
                             ++seen;
                     }
                     if (cutHere)
@@ -546,7 +554,7 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
                             && std::sqrt(dx2 * dx2 + dy2 * dy2) / std::max(enemy.runSpeed, 0.1f) + ccdSec
                                 < herTime + EXPOSURE_MARGIN_SEC)
                             cutHere = true;
-                        if (ccdSec <= herTime && truth.RayLoS(sample, enemy.pos))
+                        if (enemy.guid != nearest->guid && ccdSec <= herTime && truth.RayLoS(sample, enemy.pos))
                             seenSeconds += stepSec;
                     }
                     if (cutHere)

@@ -34,9 +34,12 @@ namespace
     constexpr uint32 SPELL_BATTLE_STANCE = 2457;
     constexpr uint32 SPELL_BERSERKER_STANCE = 2458;
 
-    // Both closers are 8-25y; demand the target a little inside the window
-    // so the next 50ms of relative movement can't invalidate the cast.
-    constexpr float CLOSER_MIN_RANGE = 9.0f;
+    // Both closers are 8-25y — but core's range check subtracts the
+    // combined combat reach (~3y), so a 9y centre-to-centre pick is ~6y at
+    // check time and fails TOO_CLOSE (fight-3-1784302101: every Charge
+    // attempt, result 128). The floor holds the reach-adjusted distance
+    // above the 8y minimum with a yard of closing margin.
+    constexpr float CLOSER_MIN_RANGE = 12.0f;
     constexpr float CLOSER_MAX_RANGE = 24.0f;
 
     // Intercept costs 10 rage; GetPower(POWER_RAGE) is rage x10.

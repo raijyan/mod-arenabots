@@ -30,6 +30,13 @@ void CastExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
     if (!target)
         return;
 
+    // A chasing bot's orientation lags its path on sharp turns and directed
+    // casts fail UNIT_NOT_INFRONT (fight-3-1784302101, result 134) — face
+    // the target before casting; the brain owns movement, so this is ours
+    // to fix.
+    if (target != bot)
+        bot->SetFacingToObject(target);
+
     SpellCastResult const result = bot->CastSpell(target, order.cast.spellId, false);
 
     // Log result TRANSITIONS, not the per-tick retry stream (a GCD-blocked
