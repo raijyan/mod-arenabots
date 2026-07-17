@@ -22,10 +22,13 @@ namespace
 {
     // Empty registered stub until gate 5.
     Kit const KIT{"sub-rogue", {}};
-    KitRegistrar const REGISTRAR{CLASS_ROGUE, 0 /*spec: sub*/, KIT};
 }
 
-// Static-lib anchor (finding A6) — see ArenaBotsKitPriestDisc.cpp.
-void AnchorKitRogueSub() { }
+// Called from RegisterAllKits() (kits/ArenaBotsKits.cpp) — the explicit
+// registration chain that survives static-lib linking (finding A6).
+void RegisterKitRogueSub()
+{
+    RegisterKit(CLASS_ROGUE, 0 /*spec: sub*/, KIT);
+}
 
 } // namespace Arenabots

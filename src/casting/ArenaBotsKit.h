@@ -14,11 +14,12 @@
  * CAST-PICK log line (what fired + why everything above it didn't) falls
  * out of the data for free.
  *
- * Kits self-register from their .cpp in casting/kits/ (one file per
- * class/spec; 10 classes = 10 files — the old attempt's trigger/action
- * sprawl is explicitly rejected). The source material is docs/wotlk-*-
- * gladiator-guide.md: §3 kit buckets are the entry pool, §5 escalation
- * ladders and §4 weave/DR/mana rules are the conditions.
+ * Kits live in casting/kits/, one file per class/spec (10 classes = 10
+ * files — the old attempt's trigger/action sprawl is explicitly rejected),
+ * registered explicitly via RegisterAllKits (see below). The source
+ * material is docs/wotlk-*-gladiator-guide.md: §3 kit buckets are the
+ * entry pool, §5 escalation ladders and §4 weave/DR/mana rules are the
+ * conditions.
  */
 
 #include "ArenaBotsDirectives.h"
@@ -66,14 +67,16 @@ struct Kit
     std::span<KitEntry const> entries;
 };
 
-// Registry — kits self-register at static init; lookup by core class/spec ids.
+// Registry — lookup by core class/spec ids. Registration is EXPLICIT:
+// every kit file exports RegisterKitXxx(), and kits/ArenaBotsKits.cpp calls
+// them all from RegisterAllKits() (invoked by the module loader at startup).
+// No self-registering statics: a static-lib TU nothing references is
+// dropped by the linker (finding A6), so the one honest mechanism is the
+// call chain the program actually makes — adding a kit = one file + one
+// line in ONE list.
 void RegisterKit(uint8 cls, uint8 spec, Kit kit);
 Kit const* KitFor(uint8 cls, uint8 spec);
-
-struct KitRegistrar
-{
-    KitRegistrar(uint8 cls, uint8 spec, Kit kit) { RegisterKit(cls, spec, kit); }
-};
+void RegisterAllKits();
 
 // The shared condition-helper library (defined in ArenaBotsCastPlanner.cpp,
 // grows as kits need them). Live:

@@ -5,8 +5,14 @@
 // From SC
 void AddSC_arenabots();
 
+namespace Arenabots
+{
+void RegisterAllKits();
+}
+
 // Add all
 void Addmod_arenabotsScripts()
 {
+    Arenabots::RegisterAllKits();
     AddSC_arenabots();
 }

@@ -183,12 +183,13 @@ namespace
     };
 
     Kit const KIT{ "warrior", WARRIOR };
-    KitRegistrar const REGISTRAR{ CLASS_WARRIOR, 0, KIT };
 }
 
-// Static-lib anchor (finding A6): this TU contains only self-registering
-// statics; unreferenced objects are dropped from static libraries, which
-// silently unregisters the kit. CastPlanner.cpp references this symbol.
-void AnchorKitWarrior() { }
+// Called from RegisterAllKits() (kits/ArenaBotsKits.cpp) — the explicit
+// registration chain that survives static-lib linking (finding A6).
+void RegisterKitWarrior()
+{
+    RegisterKit(CLASS_WARRIOR, 0, KIT);
+}
 
 } // namespace Arenabots
