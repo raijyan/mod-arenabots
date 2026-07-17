@@ -11,6 +11,7 @@
 
 #include <cmath>
 #include <limits>
+#include <vector>
 
 namespace Arenabots
 {
@@ -46,6 +47,10 @@ constexpr float RING_FALLBACKS[] = { 0.0f, 0.35f, -0.35f, 0.7f, -0.7f, 1.05f, -1
 
 // No cover data: plain keep-away runs this far dead away from the threat.
 constexpr float KEEP_AWAY_LEG = 15.0f;
+
+// A pillar swap must be the argmax for this many consecutive ticks before
+// the order changes (300ms at the 50ms tick).
+constexpr uint8 SWAP_COMMIT_TICKS = 6;
 
 // The hide point a pillar offers at a bearing: vmap-probe the true surface
 // (the table radii are hints; pillars are square) and stand HIDE_GAP off it.
@@ -151,14 +156,21 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
         }
     }
 
-    auto itr = _currentCover.find(bot->GetGUID());
+    CoverState& coverState = _cover[bot->GetGUID()];
     uint32 const anchorIndex = huggedIndex != std::numeric_limits<uint32>::max()
         ? huggedIndex
-        : (itr != _currentCover.end() ? itr->second : std::numeric_limits<uint32>::max());
+        : coverState.committed;
 
-    MoveOrder best;
+    struct Candidate
+    {
+        bool found = false;
+        Position hide;
+        float score = -std::numeric_limits<float>::max();
+    };
+    std::vector<Candidate> candidates(cover->objects.size());
+
     float bestScore = -std::numeric_limits<float>::max();
-    uint32 bestIndex = 0;
+    uint32 bestIndex = std::numeric_limits<uint32>::max();
 
     for (uint32 i = 0; i < cover->objects.size(); ++i)
     {
@@ -219,16 +231,17 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
         if (i == anchorIndex)
             score += HYSTERESIS_SEC;
 
+        candidates[i].found = true;
+        candidates[i].hide = hide;
+        candidates[i].score = score;
         if (score > bestScore)
         {
             bestScore = score;
             bestIndex = i;
-            best.active = true;
-            best.dest = hide;
         }
     }
 
-    if (!best.active)
+    if (bestIndex == std::numeric_limits<uint32>::max())
     {
         // Every pillar rejected (should not happen on an authored map): at
         // least stay mobile rather than parking.
@@ -236,8 +249,40 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
         return PlanKeepAway(bot, threat);
     }
 
-    _currentCover[bot->GetGUID()] = bestIndex;
-    best.reasonTag = bestIndex + 1;
+    // Commitment: the winner is emitted immediately only while it matches
+    // the committed pillar; a swap must hold the argmax for a sustained run
+    // first. The hide point WITHIN the committed pillar always tracks live.
+    uint32 chosen = bestIndex;
+    if (coverState.committed == std::numeric_limits<uint32>::max() || !candidates[coverState.committed].found)
+    {
+        coverState.committed = bestIndex;
+        coverState.pendingTicks = 0;
+    }
+    else if (bestIndex != coverState.committed)
+    {
+        if (bestIndex == coverState.pending)
+            ++coverState.pendingTicks;
+        else
+        {
+            coverState.pending = bestIndex;
+            coverState.pendingTicks = 1;
+        }
+
+        if (coverState.pendingTicks >= SWAP_COMMIT_TICKS)
+        {
+            coverState.committed = bestIndex;
+            coverState.pendingTicks = 0;
+        }
+        else
+            chosen = coverState.committed;
+    }
+    else
+        coverState.pendingTicks = 0;
+
+    MoveOrder best;
+    best.active = true;
+    best.dest = candidates[chosen].hide;
+    best.reasonTag = chosen + 1;
     return best;
 }
 

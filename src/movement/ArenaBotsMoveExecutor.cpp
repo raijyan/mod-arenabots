@@ -40,7 +40,10 @@ void MoveExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
             legOurs = order.lastIssued.GetExactDist2d(dx, dy) < 0.5f;
     }
 
-    float const refreshDist = std::max(2.0f, order.orbitLead * 0.4f);
+    // Orbit keeps the gate-1 carrot cadence; planner legs glue much tighter
+    // (run 2 read as "large steps": at 3.2y re-issue quanta she walks the
+    // ring in straight chords — the reference sim re-orders every 50ms).
+    float const refreshDist = order.orbiting ? std::max(2.0f, order.orbitLead * 0.4f) : 1.2f;
     bool const nearLegEnd =
         bot->GetExactDist2d(order.lastIssued.GetPositionX(), order.lastIssued.GetPositionY()) <= refreshDist;
 

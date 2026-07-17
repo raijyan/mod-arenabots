@@ -48,7 +48,17 @@ private:
     MoveOrder PlanHide(Player* bot, BotState const& state, Perception const& truth);
     MoveOrder PlanKeepAway(Player* bot, Position const& threat);
 
-    std::unordered_map<ObjectGuid, uint32> _currentCover;   // per-bot hysteresis anchor
+    // Per-bot pillar commitment: a swap must win for a sustained run of
+    // ticks before the order changes — single-tick score flickers otherwise
+    // become false-start jinks (17 one-tick flashes in run 2's log).
+    struct CoverState
+    {
+        uint32 committed = 0xFFFFFFFF;
+        uint32 pending = 0xFFFFFFFF;
+        uint8 pendingTicks = 0;
+    };
+
+    std::unordered_map<ObjectGuid, CoverState> _cover;
     std::unordered_set<ObjectGuid> _warnedNoCover;
 };
 
