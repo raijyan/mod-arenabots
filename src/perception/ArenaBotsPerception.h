@@ -51,8 +51,19 @@ struct UnitTrack
     bool ccd = false;           // feared/stunned/confused — cannot pursue or act right now
     uint32 ccdRemainingMs = 0;  // the CC clock: longest fear/stun/confuse aura remaining
     bool stealthed = false;
-    bool closerReady = false;   // a gap closer (Charge/Intercept) is armed: inside its
-                                // window with LoS this unit moves at flight time, not run time
+    bool closerReady = false;   // a gap closer is armed: inside its window with LoS this
+                                // unit moves at flight time, not run time (derived from
+                                // closerReadyInSec — kept for the movement scorers)
+
+    // Kit-armed hazard CLOCKS (gate 5.3): seconds until this unit's role-
+    // tagged buttons come online, read from its own AbilityBook every
+    // refresh — Feral Charge / Shadowstep / Death Grip fall out of the
+    // same scan that used to be a warrior-only hack. NEVER_SEC = not
+    // within any horizon (unknown, resource-starved, or no such button).
+    static constexpr float NEVER_SEC = 3600.0f;
+    float closerReadyInSec = NEVER_SEC;
+    float kickReadyInSec = NEVER_SEC;
+    uint32 kickLockoutMs = 0;   // school lockout a landed kick inflicts
 
     // The death clock (Mike: scream value = seconds bought vs seconds to
     // live): NET health loss rate over a short window — heals count against

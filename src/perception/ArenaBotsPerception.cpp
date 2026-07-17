@@ -4,6 +4,7 @@
 
 #include "ArenaBotsPerception.h"
 
+#include "ArenaBotsAbilityBook.h"
 #include "ArenaBotsCoverData.h"
 #include "Map.h"
 #include "MapCollisionData.h"
@@ -77,24 +78,42 @@ void Perception::Refresh(Map* map, Roster const& /*roster*/)
                         track.ccdRemainingMs = std::max(track.ccdRemainingMs, uint32(effect->GetBase()->GetDuration()));
         }
 
-        // Gap-closer readiness (A18, perfect info — gate 6 degrades): a
-        // warrior with Charge armed (off cd, out of combat) or Intercept
-        // armed (off cd, 10 rage banked) collapses distance-time inside his
-        // 8-25y window. Rank lists inline until the CooldownLedger
-        // generalises this across classes (Feral Charge, Shadowstep, …).
-        if (player->getClass() == CLASS_WARRIOR)
+        // Kit-armed hazard clocks (A18 generalised, gate 5.3): the unit's
+        // own AbilityBook answers "when do the role-tagged buttons come
+        // online" for ANY class — the warrior-only rank lists are gone.
+        // Stance is deliberately ignored (a warrior dances into the
+        // stance his armed closer needs); an unmet rage/mana pool reads
+        // NEVER (banked-now was the old semantic and rage refill is not
+        // an honest clock); OPENER-role closers count only out of combat
+        // (Charge's constraint — kept explicit alongside the derived
+        // attr so the movement bench semantics cannot drift).
+        if (AbilityBook const* book = BookFor(player))
         {
-            auto anyRankArmed = [player](std::initializer_list<uint32> ranks)
+            for (AbilitySpec const& spec : book->Specs())
             {
-                for (uint32 id : ranks)
-                    if (player->HasSpell(id) && !player->HasSpellCooldown(id))
-                        return true;
-                return false;
-            };
-            bool const chargeArmed = !player->IsInCombat() && anyRankArmed({ 100, 6178, 11578 });
-            bool const interceptArmed = player->GetPower(POWER_RAGE) >= 100
-                && anyRankArmed({ 20252, 20616, 20617, 25272, 25275 });
-            track.closerReady = chargeArmed || interceptArmed;
+                bool const isCloser = spec.HasRole(ROLE_CLOSER);
+                bool const isKick = spec.HasRole(ROLE_INTERRUPT);
+                if (!isCloser && !isKick)
+                    continue;
+
+                float readySec = player->HasSpellCooldown(spec.spellId)
+                    ? float(player->GetSpellCooldownDelay(spec.spellId)) / float(IN_MILLISECONDS)
+                    : 0.0f;
+                if (spec.powerCost && player->GetPower(spec.powerType) < int32(spec.powerCost))
+                    readySec = UnitTrack::NEVER_SEC;
+                if (isCloser && (spec.requiresOutOfCombat || spec.HasRole(ROLE_OPENER))
+                    && player->IsInCombat())
+                    readySec = UnitTrack::NEVER_SEC;
+
+                if (isCloser)
+                    track.closerReadyInSec = std::min(track.closerReadyInSec, readySec);
+                if (isKick && readySec < track.kickReadyInSec)
+                {
+                    track.kickReadyInSec = readySec;
+                    track.kickLockoutMs = 4000;     // 3.3.5 school-lockout kicks; refine per-spell on demand
+                }
+            }
+            track.closerReady = track.closerReadyInSec <= 0.0f;
         }
 
         // The death clock: net health-loss rate across TTD_WINDOW_MS. Short
