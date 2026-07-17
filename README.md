@@ -88,6 +88,7 @@ and nothing above it. The brain itself has no playerbots dependency.
 
 ## Docs
 
+- `docs/handoff-hide-nearest.md` — **START HERE next session**: the hide-nearest concept-proof handoff
 - `docs/module-structure.md` — the source tree map: pipeline, structural rules, gate table
 - `docs/arenabrain-design.md` — design, post-mortem, build order (canonical)
 - `docs/cat-and-mouse-concept-demo.html` — reference sim (open in a browser)
