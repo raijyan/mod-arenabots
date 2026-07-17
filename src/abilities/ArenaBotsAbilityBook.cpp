@@ -260,14 +260,6 @@ char const* CheckT1(AbilitySpec const& spec, Player* self)
     if (self->HasUnitState(UNIT_STATE_CONFUSED) && !spec.allowWhileConfused)
         return "cc";
 
-    if (spec.requiredStanceMask)
-    {
-        ShapeshiftForm const form = self->GetShapeshiftForm();
-        uint32 const formMask = form ? 1u << (form - 1) : 0;
-        if (!(spec.requiredStanceMask & formMask))
-            return "stance";
-    }
-
     if (spec.requiresOutOfCombat && self->IsInCombat())
         return "in-combat";
 
@@ -281,6 +273,17 @@ char const* CheckT1(AbilitySpec const& spec, Player* self)
 
     if (spec.powerCost && self->GetPower(spec.powerType) < int32(spec.powerCost))
         return "power";
+
+    // Stance LAST, deliberately: a "stance" verdict guarantees everything
+    // else passes, which is exactly what the posture entries' served-
+    // sibling checks need ("only the dance stands between us and firing").
+    if (spec.requiredStanceMask)
+    {
+        ShapeshiftForm const form = self->GetShapeshiftForm();
+        uint32 const formMask = form ? 1u << (form - 1) : 0;
+        if (!(spec.requiredStanceMask & formMask))
+            return "stance";
+    }
 
     // No GCD verdict here: the GCD is a CLOCK (Clocks.readyInMs), not a
     // validity fact — the executor idempotently retries through it and
@@ -316,6 +319,25 @@ char const* CheckT2(AbilitySpec const& spec, Player* self, Unit* target, Percept
     if (spec.hostile && target->IsImmunedToSpell(spec.info, self))
         return "immune";
 
+    return nullptr;
+}
+
+// The DBC aura gates (Weakened Soul blocking PW:Shield is
+// ExcludeTargetAuraSpell = 6788 — data, not even a script). Split from
+// positional T2 so self-casts get them too.
+char const* CheckAuraGates(AbilitySpec const& spec, Player* self, Unit* target)
+{
+    if (spec.info->CasterAuraSpell && !self->HasAura(spec.info->CasterAuraSpell))
+        return "needs-aura";
+    if (spec.info->ExcludeCasterAuraSpell && self->HasAura(spec.info->ExcludeCasterAuraSpell))
+        return "excluded-aura";
+    if (target)
+    {
+        if (spec.info->TargetAuraSpell && !target->HasAura(spec.info->TargetAuraSpell))
+            return "needs-aura";
+        if (spec.info->ExcludeTargetAuraSpell && target->HasAura(spec.info->ExcludeTargetAuraSpell))
+            return "excluded-aura";
+    }
     return nullptr;
 }
 
@@ -366,17 +388,20 @@ Clocks QueryClocks(AbilitySpec const& spec, Player* self, Unit* target, float di
     return clocks;
 }
 
-uint32 PBAoEVictims(AbilitySpec const& spec, Player* self, Perception const& truth, TeamId team)
+uint32 PBAoEVictims(AbilitySpec const& spec, Player* self, Perception const& truth, TeamId team,
+    float radiusYd)
 {
     if (!spec.selfAnchoredAoE)
         return 0;
+    if (radiusYd <= 0.0f)
+        radiusYd = spec.aoeRadiusYd;
 
     uint32 victims = 0;
     for (UnitTrack const& enemy : truth.OpponentsOf(team))
     {
         if (!enemy.alive)
             continue;
-        if (self->GetExactDist2d(&enemy.pos) > spec.aoeRadiusYd)
+        if (self->GetExactDist2d(&enemy.pos) > radiusYd)
             continue;
         if (!truth.RayLoS(self->GetPosition(), enemy.pos))
             continue;

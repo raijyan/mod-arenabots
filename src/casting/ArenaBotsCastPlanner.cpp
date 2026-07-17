@@ -77,6 +77,37 @@ char const* OffCooldown(KitContext const& ctx)
     return reason;
 }
 
+// The model queries — every physics fact a condition needs, answered by
+// the derived spec instead of hand code (gate 5.2: conditions keep only
+// POLICY; re-encoding a derivable fact by hand is the retired bug class).
+char const* ModelT1(KitContext const& ctx)
+{
+    if (!ctx.spec)
+        return "no-spec";
+    return CheckT1(*ctx.spec, ctx.self);
+}
+
+char const* ModelUsable(KitContext const& ctx, ObjectGuid target)
+{
+    if (char const* reason = ModelT1(ctx))
+        return reason;
+
+    Unit* targetUnit = nullptr;
+    if (!ctx.spec->selfAnchoredAoE)
+    {
+        targetUnit = target == ctx.self->GetGUID() ? ctx.self
+            : (target ? ObjectAccessor::GetUnit(*ctx.self, target) : nullptr);
+        if (!targetUnit)
+            return "no-target";
+    }
+
+    if (char const* reason = CheckAuraGates(*ctx.spec, ctx.self, targetUnit))
+        return reason;
+    if (!ctx.view || !ctx.view->truth)
+        return "no-perception";
+    return CheckT2(*ctx.spec, ctx.self, targetUnit, *ctx.view->truth);
+}
+
 CastOrder CastPlanner::Plan(Player* bot, BotState const& state, PerceptionView const& view, FightLog& log)
 {
     // Mirror the executor's lost-control gate: a pick the executor must
@@ -95,6 +126,7 @@ CastOrder CastPlanner::Plan(Player* bot, BotState const& state, PerceptionView c
     ctx.view = &view;
     ctx.directive = &state.directive;
     ctx.team = state.team;
+    ctx.book = BookFor(bot);
 
     // Top-down: the first usable entry fires; everything above it explains
     // itself in the CAST-PICK line.
@@ -104,6 +136,7 @@ CastOrder CastPlanner::Plan(Player* bot, BotState const& state, PerceptionView c
         KitEntry const& entry = kit->entries[i];
 
         ctx.spellId = HighestKnownRank(bot, entry.spellId);
+        ctx.spec = ctx.book ? ctx.book->SpecFor(entry.spellId) : nullptr;
         char const* reason = !ctx.spellId ? "unknown" : entry.usable(ctx);
         ShadowCompare(bot, i, entry, reason, ctx, log);
         if (reason)

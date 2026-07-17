@@ -64,6 +64,11 @@ void InvalidateBook(ObjectGuid owner);
 char const* CheckT1(AbilitySpec const& spec, Player* self);
 char const* CheckT2(AbilitySpec const& spec, Player* self, Unit* target, Perception const& truth);
 
+// The DBC aura gates (CasterAuraSpell / ExcludeTargetAuraSpell family —
+// Weakened Soul blocking PW:Shield is derived DATA, not a hand rule).
+// target may be nullptr; self-casts pass self as target.
+char const* CheckAuraGates(AbilitySpec const& spec, Player* self, Unit* target);
+
 // Pure clock arithmetic — safe every tick, no allocation. target may be
 // nullptr (self-casts / no DR read); distYd feeds travel time.
 Clocks QueryClocks(AbilitySpec const& spec, Player* self, Unit* target, float distYd);
@@ -83,8 +88,10 @@ float EffectiveMaxRange(AbilitySpec const& spec, Player const* self, Unit const*
 
 // Hostile self-anchored PBAoE victim count: per-victim immunity on every
 // unit in the radius; the caster's own immunity never vetoes
-// (SEM_PBAOE_BOTH_SLOTS — findings 132/132b).
-uint32 PBAoEVictims(AbilitySpec const& spec, Player* self, Perception const& truth, TeamId team);
+// (SEM_PBAOE_BOTH_SLOTS — findings 132/132b). radiusYd 0 = the spec's
+// derived radius; callers pass a shrunk radius to price latency margin.
+uint32 PBAoEVictims(AbilitySpec const& spec, Player* self, Perception const& truth, TeamId team,
+    float radiusYd = 0.0f);
 
 } // namespace Arenabots
 

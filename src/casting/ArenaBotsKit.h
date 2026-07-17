@@ -40,6 +40,8 @@ class Player;
 namespace Arenabots
 {
 
+class AbilityBook;
+
 struct KitContext
 {
     Player* self = nullptr;
@@ -47,6 +49,13 @@ struct KitContext
     Directive const* directive = nullptr;
     TeamId team = TEAM_NEUTRAL;
     uint32 spellId = 0;         // entry's spellId resolved to the bot's highest known rank
+
+    // GATE 5 model layer, filled by the planner per entry: the bot's book
+    // and this entry's derived spec (nullptr when the ability has no decl
+    // line or the spell is unknown). Conditions query THESE for physics —
+    // hand-encoding a fact the spec already derives is the old bug class.
+    AbilityBook const* book = nullptr;
+    AbilitySpec const* spec = nullptr;
 };
 
 // nullptr => usable; else the blocking reason for the CAST-PICK log.
@@ -97,11 +106,13 @@ void RegisterAllKits();
 // grows as kits need them). Live:
 char const* OffCooldown(KitContext const& ctx);     // checks ctx.spellId; returns "cd:8.2s"
 uint32 HighestKnownRank(Player* bot, uint32 spellId);   // rank-1 id -> bot's best known rank (0 = unknown)
-// GATE 5:
-//   char const* DROpen(KitContext const&, uint8 drGroup);
-//   char const* HealSchoolOpen(KitContext const&);            // offensive filler causes a heal-school lockout
-//   char const* PBAoEImmunityScan(KitContext const&);         // both target slots + Fear Ward (finding 132/132b)
-//   uint32      PredictedTimeToDie(ObjectGuid, KitContext const&);   // defensives fire on TTD, not hp% panic
+
+// GATE 5 model queries — the physics half of every condition. ModelT1 =
+// clock/state facts on ctx.spec; ModelUsable = T1 + aura gates + T2
+// (reach-mirrored range, LoS, immunity) against a resolved target guid.
+// Both return the model's prefix-tagged reason, nullptr = castable.
+char const* ModelT1(KitContext const& ctx);
+char const* ModelUsable(KitContext const& ctx, ObjectGuid target);
 
 } // namespace Arenabots
 

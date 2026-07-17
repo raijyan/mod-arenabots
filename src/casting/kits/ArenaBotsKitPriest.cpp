@@ -30,6 +30,7 @@
 
 #include "ArenaBotsKit.h"
 
+#include "ArenaBotsAbilityBook.h"
 #include "Player.h"
 #include "SharedDefines.h"
 
@@ -46,7 +47,6 @@ namespace
     constexpr uint32 SPELL_PW_SHIELD_R1 = 17;
     constexpr uint32 SPELL_RENEW_R1 = 139;
     constexpr uint32 SPELL_FLASH_HEAL_R1 = 2061;
-    constexpr uint32 AURA_WEAKENED_SOUL = 6788;
 
     // Hard casts happen only inside a paid-for safety window: every live
     // threat far enough that the cast finishes before contact, or CC'd
@@ -74,32 +74,22 @@ namespace
         return nullptr;
     }
 
-    // The sim's scare rule: fires only when it can hit TWO+ chasers at once
-    // — each within range AND in the caster's line of sight. (Mike: later
-    // it also fires on a single target when it reduces danger or assists a
-    // kill — that arrives as a separate entry with its own condition, not a
-    // loosening of this one.)
+    // The sim's scare rule: fires only when it can hit TWO+ chasers at
+    // once. Victim counting is the MODEL's PBAoE scan (per-victim
+    // immunity on both slots, own Fear Ward never vetoes — 132/132b);
+    // the 2+ demand and the latency-margin radius stay policy. (Mike:
+    // later it also fires on a single target when it reduces danger or
+    // assists a kill — a separate entry, not a loosening of this one.)
     char const* ScreamUsable(KitContext const& ctx)
     {
-        if (char const* reason = OffCooldown(ctx))
+        if (char const* reason = ModelT1(ctx))
             return reason;
 
         Perception const* truth = ctx.view->truth;
-        if (!truth)
+        if (!truth || !ctx.spec)
             return "no-perception";
 
-        uint32 victims = 0;
-        for (UnitTrack const& enemy : truth->OpponentsOf(ctx.team))
-        {
-            if (!enemy.alive)
-                continue;
-            if (ctx.self->GetExactDist2d(&enemy.pos) > SCREAM_RADIUS)
-                continue;
-            if (!truth->RayLoS(ctx.self->GetPosition(), enemy.pos))
-                continue;
-            ++victims;
-        }
-
+        uint32 const victims = PBAoEVictims(*ctx.spec, ctx.self, *truth, ctx.team, SCREAM_RADIUS);
         if (victims < SCREAM_MIN_VICTIMS)
             return victims == 0 ? "victims:0" : "victims:1";
         return nullptr;
@@ -112,10 +102,10 @@ namespace
 
     char const* ShieldUsable(KitContext const& ctx)
     {
-        if (char const* reason = OffCooldown(ctx))
+        // Weakened Soul is the model's aura-gate now (ExcludeTargetAura-
+        // Spell = 6788 — derived DBC data, not a hand rule).
+        if (char const* reason = ModelUsable(ctx, ctx.self->GetGUID()))
             return reason;
-        if (ctx.self->HasAura(AURA_WEAKENED_SOUL))
-            return "weakened-soul";
         if (ctx.self->HasAura(ctx.spellId))
             return "active";
 
@@ -127,7 +117,7 @@ namespace
 
     char const* RenewUsable(KitContext const& ctx)
     {
-        if (char const* reason = OffCooldown(ctx))
+        if (char const* reason = ModelUsable(ctx, ctx.self->GetGUID()))
             return reason;
         if (ctx.self->HasAura(ctx.spellId))
             return "active";
@@ -138,7 +128,7 @@ namespace
 
     char const* FlashHealUsable(KitContext const& ctx)
     {
-        if (char const* reason = OffCooldown(ctx))
+        if (char const* reason = ModelUsable(ctx, ctx.self->GetGUID()))
             return reason;
         if (ctx.self->GetHealthPct() >= 75.0f)
             return "healthy";
