@@ -1015,10 +1015,14 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
     bool const changed = !standing.has
         || standing.line.acts[0].spellId != first.spellId
         || standing.line.acts[0].kind != first.kind;
+    // "Preempted" = replaced before it could fire. A consumed incumbent is
+    // NOT a switch: no-cooldown self-buffs read as fired via their aura
+    // (run 3: every Shield->Renew chain step mislogged as PLAN-SWITCH).
     bool const preempted = standing.has && changed && standing.line.len
         && (standing.line.acts[0].kind == ActKind::CAST || standing.line.acts[0].kind == ActKind::PREP)
         && standing.line.acts[0].spellId
-        && !bot->HasSpellCooldown(standing.line.acts[0].spellId);
+        && !bot->HasSpellCooldown(standing.line.acts[0].spellId)
+        && !bot->HasAura(standing.line.acts[0].spellId);
 
     if (changed)
         standing.ageTicks = 0;
@@ -1027,8 +1031,14 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
     standing.neededWindowSec = state.castBid.active ? state.castBid.holdSec : 0.0f;
     noteState();
 
-    state.plan.firstSpell = first.spellId;
-    state.plan.secondSpell = best.line.len > 1 ? best.line.acts[1].spellId : 0;
+    // Telemetry: only CAST/PREP slots carry a spell id — a HOLD's awaited
+    // button lives in the PLAN text (a hold-for-scream column reading as
+    // "[scream>scream]" cost a diagnosis pass, run 3).
+    state.plan.firstSpell = first.kind == ActKind::CAST || first.kind == ActKind::PREP ? first.spellId : 0;
+    state.plan.secondSpell = best.line.len > 1
+        && (best.line.acts[1].kind == ActKind::CAST || best.line.acts[1].kind == ActKind::PREP)
+        ? best.line.acts[1].spellId
+        : 0;
     state.plan.score = best.weighted;
     state.plan.ageTicks = standing.ageTicks;
 
