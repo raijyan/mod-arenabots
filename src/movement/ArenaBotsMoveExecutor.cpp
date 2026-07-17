@@ -60,10 +60,13 @@ void MoveExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
             legOurs = order.lastIssued.GetExactDist2d(dx, dy) < 0.5f;
     }
 
-    // Orbit keeps the gate-1 carrot cadence; planner legs glue much tighter
-    // (run 2 read as "large steps": at 3.2y re-issue quanta she walks the
-    // ring in straight chords — the reference sim re-orders every 50ms).
-    float const refreshDist = order.orbiting ? std::max(2.0f, order.orbitLead * 0.4f) : 1.2f;
+    // Orbit keeps the gate-1 carrot cadence. Planner legs run at PRECISION
+    // cadence (A23, Mike's directive: bots that are TOO GOOD first,
+    // aesthetics later): the 1.2y re-issue quantum was the gate-1
+    // anti-stutter guard hard-coded as a movement property — the reference
+    // sim re-orders every 50ms and so do we now. Spline-restart shimmer is
+    // an accepted cost until a dedicated smoothing pass.
+    float const refreshDist = order.orbiting ? std::max(2.0f, order.orbitLead * 0.4f) : 0.25f;
     bool const nearLegEnd =
         bot->GetExactDist2d(order.lastIssued.GetPositionX(), order.lastIssued.GetPositionY()) <= refreshDist;
 
@@ -80,9 +83,10 @@ void MoveExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
     // the bot stands on it or its leg already ran to completion — nothing to
     // send (a per-tick MovePoint to your own feet renders as stutter-in-
     // place, and re-sending a finished leg can never move the bot further).
-    if (!order.orbiting && destDrift <= 1.0f
+    // A23: epsilon tightened 1.0y → 0.25y — she corrects sub-yard drift.
+    if (!order.orbiting && destDrift <= 0.25f
         && ((!legRunning && nearLegEnd)
-            || bot->GetExactDist2d(order.move.dest.GetPositionX(), order.move.dest.GetPositionY()) <= 1.0f))
+            || bot->GetExactDist2d(order.move.dest.GetPositionX(), order.move.dest.GetPositionY()) <= 0.25f))
         return;
 
     // Order standing and the leg not nearly consumed: nothing to send.

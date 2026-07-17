@@ -75,7 +75,18 @@ constexpr float EXPOSURE_WEIGHT = 2.0f;
 // nearest.
 constexpr float DENIAL_WEIGHT_SEC = 2.5f;
 constexpr float DENIAL_LEAD_CAP_SEC = 1.0f;
-constexpr uint32 HUG_RING_SAMPLES = 12;
+
+// A23 precision pass: 24 bearings = a 15° (~1.9y) standing grid — 12 gave
+// 30°/3.8y steps, a coarse positional vocabulary the 50ms brain could
+// never refine below.
+constexpr uint32 HUG_RING_SAMPLES = 24;
+
+// A23: long ring rotations execute as a CARROT one step ahead along the
+// arc, re-aimed every think — MovePoint to the far endpoint walks the
+// straight chord INSIDE the ring, while every term (arc travel, arc
+// exposure, onward) prices travel along the ring. The intercept
+// blackboard still receives the true endpoint.
+constexpr float ARC_CARROT_STEP_RAD = 0.6f;
 
 // THE CC CLOCK (Mike's design direction): a CC'd chaser is not harmless,
 // it is harmless FOR ccdRemainingMs. Pursuit and cut times are release-
@@ -817,7 +828,19 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
     best.active = true;
     best.dest = candidates[chosen].hide;
     best.reasonTag = chosen + 1;
-    _plannedDest[bot->GetGUID()] = best.dest;
+
+    // A23: the intercept blackboard and incumbency keep the TRUE endpoint;
+    // the executor gets the arc carrot so she walks the ring the score
+    // priced, re-aimed every think.
+    _plannedDest[bot->GetGUID()] = candidates[chosen].hide;
+    if (chosen == huggedIndex && std::fabs(candidates[chosen].dThetaSigned) > ARC_CARROT_STEP_RAD)
+    {
+        CoverObject const& pillar = cover->objects[chosen];
+        float const botBearing = std::atan2(bot->GetPositionY() - pillar.centre.GetPositionY(),
+                                            bot->GetPositionX() - pillar.centre.GetPositionX());
+        float const step = candidates[chosen].dThetaSigned > 0.0f ? ARC_CARROT_STEP_RAD : -ARC_CARROT_STEP_RAD;
+        best.dest = HidePointAt(truth, pillar, botBearing + step);
+    }
     return best;
 }
 
