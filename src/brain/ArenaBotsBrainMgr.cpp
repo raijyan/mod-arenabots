@@ -74,6 +74,15 @@ ArenaBrain* BrainMgr::BrainOf(ObjectGuid guid)
     return nullptr;
 }
 
+void BrainMgr::ObserveDamage(Unit* attacker, Unit* victim, uint32 damage)
+{
+    if (_drillBrain)
+        _drillBrain->ObserveDamage(attacker, victim, damage);
+
+    for (auto& [id, brain] : _brains)
+        brain->ObserveDamage(attacker, victim, damage);
+}
+
 void BrainMgr::RegisterPendingDrill(uint32 instanceId, std::vector<ObjectGuid> runners, std::vector<ObjectGuid> chasers)
 {
     LOG_INFO("arenabots", "brainmgr: drill match pending on instance {} ({} runners, {} chasers)",

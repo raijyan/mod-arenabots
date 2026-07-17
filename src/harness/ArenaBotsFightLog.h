@@ -66,6 +66,15 @@ struct BotTickRecord
     uint32 planAgeTicks = 0;
     float stayWindowSec = -1.0f;
     float castBidHoldSec = 0.0f;
+
+    // B15 swing-gate telemetry (KILL bots vs their focus). Bitmask of the
+    // core's white-swing gates: 0x1 UNIT_STATE_MELEE_ATTACKING, 0x2 victim
+    // is focus, 0x4 in melee range, 0x8 in the 2pi/3 arc, 0x10 attack timer
+    // ready. Timer is the raw base-attack countdown — pinned at <= 0 with
+    // all gate bits set and no DMG events means swings fire and whiff;
+    // a missing bit names the failing gate.
+    uint32 swingMask = 0;
+    int32 swingTimerMs = 0;
 };
 
 class FightLog

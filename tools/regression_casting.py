@@ -178,6 +178,55 @@ def main():
     move_lines = sum(1 for ev in plans if ">MOVE" in ev.get("detail", ""))
     reports.append(f"kiting ticks (stay<1.2s) {kiting}, PLAN lines ending in MOVE {move_lines}/{len(plans)}")
 
+    # --- scenario 6: the swing wedge (finding B15, run 6) — a KILL bot in
+    # melee range of its focus whose UNIT_STATE_MELEE_ATTACKING gate (sw bit
+    # 0x1) stays down for 3s+ is a warrior who cannot white-swing at all.
+    # Run 6 shipped 80s of that after one Psychic Scream. Companion check:
+    # every gate green with the attack timer pinned ready (sw == 0x1F) for
+    # 3s+ means swings should be firing and are not — impossible, so name it.
+    # Older logs have no "sw" field and skip both signatures.
+    WEDGE_TICKS = 3 * TICKS_PER_SEC
+    wedge_run, pinned_run = {}, {}
+    wedge_worst, pinned_worst = {}, {}
+    has_sw = False
+    for _, _, enemies in frames:
+        for e in enemies:
+            sw = e.get("sw")
+            if sw is None:
+                continue
+            has_sw = True
+            name = e["name"]
+            in_range = bool(sw & 0x4)
+            wedge_run[name] = wedge_run.get(name, 0) + 1 if in_range and not (sw & 0x1) else 0
+            pinned_run[name] = pinned_run.get(name, 0) + 1 if sw == 0x1F else 0
+            wedge_worst[name] = max(wedge_worst.get(name, 0), wedge_run[name])
+            pinned_worst[name] = max(pinned_worst.get(name, 0), pinned_run[name])
+    if has_sw:
+        for name, worst in wedge_worst.items():
+            if worst >= WEDGE_TICKS:
+                fails.append(f"S6 SWING WEDGE: {name} in melee range but not melee-attacking for {worst / TICKS_PER_SEC:.1f}s straight")
+        for name, worst in pinned_worst.items():
+            if worst >= WEDGE_TICKS:
+                fails.append(f"S6 SWINGS NOT FIRING: {name} all gates green, timer pinned ready {worst / TICKS_PER_SEC:.1f}s straight")
+
+    # --- ground-truth damage attribution (DMG events, B15) ---
+    dmg_by_attacker = {}
+    for ev in events:
+        if ev.get("tag") != "DMG":
+            continue
+        d = ev.get("detail", "")
+        try:
+            frm = d.split("from=")[1].split(" ")[0]
+            amt = int(d.split("amt=")[1].split(" ")[0])
+        except (IndexError, ValueError):
+            continue
+        dmg_by_attacker[frm] = dmg_by_attacker.get(frm, 0) + amt
+    if dmg_by_attacker:
+        summary = "  ".join(f"{n}:{amt}" for n, amt in sorted(dmg_by_attacker.items()))
+        reports.append(f"damage dealt (DMG events): {summary}")
+    elif has_sw:
+        reports.append("damage dealt (DMG events): NONE recorded")
+
     # --- model honesty + flap telemetry ---
     reports.append(f"MODEL-DIVERGE {len(diverges)} (gate-1 target: 0), ORACLE-MISS {len(oracle_misses)}")
     if frames:

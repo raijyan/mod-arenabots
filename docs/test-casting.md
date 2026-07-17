@@ -45,6 +45,7 @@ python3 tools/regression_hide_nearest.py <log> # movement must stay green
 | S2/S3 ate the kick/charge | no doomed casts + correct abort | a hard cast got punished (enemy pummel or charge landed mid-cast) with no CAST-ABORT between start and impact; tight-window starts alone are REPORTED (a desperation heal that prices the risk may rightly commit) |
 | S4 charged into the scream | hold-for-Intercept | a closer landed and its caster was feared within 1s — depth-2 should have held for the break |
 | S5 wasted heal | GCD economy | a hard heal started at >=95% hp (finding B5's gates-open spam — tie-break priors are not reasons to cast) |
+| S6 swing wedge | melee fundamentals | a KILL bot sat in melee range of its focus for 3s+ with UNIT_STATE_MELEE_ATTACKING down (finding B15 — fear clears the state, keeps the victim, and nothing core-side re-adds it), or with every swing gate green and the attack timer pinned ready (swings should fire and don't) |
 
 Reported (compare against the baseline once frozen):
 
@@ -57,6 +58,12 @@ Reported (compare against the baseline once frozen):
   to special-case in a kit
 - PLAN / PLAN-SWITCH counts + planAge median (the flap diagnostic — the
   same idiom that caught movement's stutter-in-place)
+- per-attacker damage totals from DMG events (ground truth from the
+  DealDamage hook — B15; "NONE recorded" on a log with swing telemetry is
+  itself the red flag). Tick rows carry `sw` (swing-gate bitmask: 0x1
+  melee-attacking state, 0x2 victim==focus, 0x4 in melee range, 0x8 in the
+  2pi/3 arc, 0x10 attack timer ready) and `swt` (raw base-attack timer, ms —
+  large negative = ready long ago, never fired) for KILL bots
 
 ## Baseline (PLACEHOLDER — fill from the first signed-off run family)
 

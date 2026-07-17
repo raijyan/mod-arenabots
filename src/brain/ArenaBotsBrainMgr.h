@@ -41,6 +41,10 @@ public:
     // Which brain (drill or match) controls this bot, if any.
     ArenaBrain* BrainOf(ObjectGuid guid);
 
+    // B15: DealDamage observer (UnitScript hook) — fans out to every live
+    // brain; each one records DMG events for its own rostered bots.
+    void ObserveDamage(Unit* attacker, Unit* victim, uint32 damage);
+
     // Drill → lifecycle handshake: the drill knows the created arena and both
     // rosters; the match brain takes over when the gates open (OnArenaStart).
     void RegisterPendingDrill(uint32 instanceId, std::vector<ObjectGuid> runners, std::vector<ObjectGuid> chasers);

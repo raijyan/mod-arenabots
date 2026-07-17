@@ -153,7 +153,13 @@ void ArenaBrain::Think()
                 if (Player* focus = ObjectAccessor::FindPlayer(state.directive.focus))
                     if (focus->IsInWorld() && focus->IsAlive())
                     {
-                        if (bot->GetVictim() != focus)
+                        // B15: fear/confuse (SetControlled) clears
+                        // UNIT_STATE_MELEE_ATTACKING but KEEPS m_attacking,
+                        // and nothing core-side ever re-adds the state — so
+                        // a victim-equality guard alone wedges the swing
+                        // loop off forever after the first scream. Attack()
+                        // on the unchanged victim just restores the state.
+                        if (bot->GetVictim() != focus || !bot->HasUnitState(UNIT_STATE_MELEE_ATTACKING))
                             bot->Attack(focus, true);
 
                         // B9: a chaser HOLDING at reach no longer has the
@@ -194,6 +200,25 @@ BotTickRecord ArenaBrain::MakeRecord(Player* bot, BotState const& state)
     rec.healthPct = bot->GetHealthPct() / 100.0f;
     if (UnitTrack const* self = _perception.Track(bot->GetGUID()))
         rec.ttdSec = self->ttdSec;
+
+    // B15: sample every gate of the core's white-swing loop against the
+    // focus — run 6 had three in-range warriors land zero autos for 80s
+    // and no log field could say which gate was eating the swings.
+    if (state.directive.objective == Objective::KILL)
+        if (Player* focus = ObjectAccessor::FindPlayer(state.directive.focus))
+        {
+            if (bot->HasUnitState(UNIT_STATE_MELEE_ATTACKING))
+                rec.swingMask |= 0x1;
+            if (bot->GetVictim() == focus)
+                rec.swingMask |= 0x2;
+            if (bot->IsWithinMeleeRange(focus))
+                rec.swingMask |= 0x4;
+            if (bot->HasInArc(2.0f * float(M_PI) / 3.0f, focus))
+                rec.swingMask |= 0x8;
+            if (bot->isAttackReady(BASE_ATTACK))
+                rec.swingMask |= 0x10;
+            rec.swingTimerMs = bot->getAttackTimer(BASE_ATTACK);
+        }
 
     rec.planFirstSpell = state.plan.firstSpell;
     rec.planSecondSpell = state.plan.secondSpell;
@@ -328,6 +353,19 @@ void ArenaBrain::OpenFightLog(uint32 matchId, std::string const& notes)
 void ArenaBrain::CloseFightLog()
 {
     _log.Close();
+}
+
+void ArenaBrain::ObserveDamage(Unit* attacker, Unit* victim, uint32 damage)
+{
+    if (!_log.IsOpen() || !victim)
+        return;
+
+    if (!_roster.contains(victim->GetGUID())
+        && !(attacker && _roster.contains(attacker->GetGUID())))
+        return;
+
+    _log.Event("DMG", Acore::StringFormat("from={} to={} amt={}",
+        attacker ? attacker->GetName() : "none", victim->GetName(), damage));
 }
 
 void ArenaBrain::StartOrbit(float radius, float leadYards, ChatHandler* handler)

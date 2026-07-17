@@ -14,6 +14,7 @@
 #include "Common.h"
 #include "Log.h"
 #include "Player.h"
+#include "UnitScript.h"
 #include "WorldScript.h"
 
 #include <algorithm>
@@ -35,6 +36,22 @@ public:
     void OnUpdate(uint32 diff) override
     {
         sArenaBrainMgr->Update(diff);
+    }
+};
+
+// B15: ground-truth damage feed for the fight log. Run 6's melee autopsy
+// had to infer connects from 50ms hp deltas; DealDamage is the actual
+// answer. Fires server-wide but ObserveDamage early-outs unless a brain
+// has an open fight log and the unit is rostered.
+class ArenaBotsUnitScript : public UnitScript
+{
+public:
+    ArenaBotsUnitScript() : UnitScript("ArenaBotsUnitScript", true, {
+        UNITHOOK_ON_DAMAGE }) { }
+
+    void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override
+    {
+        sArenaBrainMgr->ObserveDamage(attacker, victim, damage);
     }
 };
 
@@ -201,6 +218,7 @@ public:
 void AddSC_arenabots()
 {
     new ArenaBotsWorldScript();
+    new ArenaBotsUnitScript();
     new ArenaBotsArenaScript();
     new ArenaBotsBattlegroundScript();
     new arenabots_commandscript();

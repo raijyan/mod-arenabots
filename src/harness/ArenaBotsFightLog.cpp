@@ -83,7 +83,8 @@ void FightLog::Tick(uint32 tickNo, std::span<BotTickRecord const> records)
             "\"dx\":{:.2f},\"dy\":{:.2f},\"dz\":{:.2f},\"active\":{},\"mm\":{},"
             "\"orders\":{},\"reasserts\":{},\"nearest\":{:.2f},\"farthest\":{:.2f},\"los\":{},\"enemies\":{},"
             "\"hp\":{:.2f},\"ttd\":{:.1f},"
-            "\"plan1\":{},\"plan2\":{},\"planScore\":{:.2f},\"planAge\":{},\"stay\":{:.1f},\"bidHold\":{:.1f}}}",
+            "\"plan1\":{},\"plan2\":{},\"planScore\":{:.2f},\"planAge\":{},\"stay\":{:.1f},\"bidHold\":{:.1f},"
+            "\"sw\":{},\"swt\":{}}}",
             EscapeJson(rec.name), rec.objective,
             rec.pos.GetPositionX(), rec.pos.GetPositionY(), rec.pos.GetPositionZ(),
             rec.orderedDest.GetPositionX(), rec.orderedDest.GetPositionY(), rec.orderedDest.GetPositionZ(),
@@ -91,7 +92,8 @@ void FightLog::Tick(uint32 tickNo, std::span<BotTickRecord const> records)
             rec.nearestEnemyDist, rec.farthestEnemyDist, rec.enemiesWithLoS, rec.enemiesTotal,
             rec.healthPct, std::min(rec.ttdSec, 3600.0f),
             rec.planFirstSpell, rec.planSecondSpell, rec.planScore, rec.planAgeTicks,
-            rec.stayWindowSec, rec.castBidHoldSec);
+            rec.stayWindowSec, rec.castBidHoldSec,
+            rec.swingMask, rec.swingTimerMs);
 
         uint32& peak = _peakReasserts[rec.name];
         peak = std::max(peak, rec.reasserts);

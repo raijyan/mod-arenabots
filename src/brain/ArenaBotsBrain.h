@@ -38,6 +38,7 @@
 
 class ChatHandler;
 class Player;
+class Unit;
 
 namespace Arenabots
 {
@@ -62,6 +63,11 @@ public:
     // The per-match replay recorder (doctrine §6: numbers, not vibes).
     void OpenFightLog(uint32 matchId, std::string const& notes);
     void CloseFightLog();
+
+    // B15: ground-truth damage attribution — every DealDamage touching a
+    // rostered bot lands in the replay as a DMG event (run 6 burned a whole
+    // evening inferring "who actually connected" from hp deltas).
+    void ObserveDamage(Unit* attacker, Unit* victim, uint32 damage);
 
     // Gate-1 regression drill: all adopted bots orbit their current position
     // via a bearing-led carrot. Must stay green forever (clean circle,
