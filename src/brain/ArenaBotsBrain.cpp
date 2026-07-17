@@ -70,6 +70,22 @@ void ArenaBrain::Think()
     _perception.Refresh(map, _roster);
     PerceptionView view = _difficulty.FilterPerception(_perception);
 
+    // B14: CC ground truth, transition-filtered — one line per control
+    // gain/drop per player, with the clock. Cheap (bool per track) and
+    // permanently useful (the CC-chain workstream reads the same events).
+    if (_log.IsOpen())
+        for (TeamId side : { TEAM_ALLIANCE, TEAM_HORDE })
+            for (UnitTrack const& track : _perception.Team(side))
+            {
+                bool& last = _lastCcd[track.guid];
+                if (track.ccd != last)
+                {
+                    last = track.ccd;
+                    _log.Event("CC", Acore::StringFormat("name={} on={} remain={}ms",
+                        track.name, uint32(track.ccd), track.ccdRemainingMs));
+                }
+            }
+
     // GATE 5: team decisions rewrite every Directive.
     _teamPlay.Decide(view, _roster);
 

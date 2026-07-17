@@ -15,6 +15,8 @@
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "Spell.h"
+#include "SpellAuraDefines.h"
+#include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "StringFormat.h"
 #include "Timer.h"
@@ -347,6 +349,8 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
 
     // Finding B11: melee pushback makes the REAL plant longer than the
     // tooltip — price the extended window, not the optimistic one.
+    // Finding B13 (Mike): absorbed hits don't push back — scale by the
+    // uncovered fraction of expected incoming while the shield holds.
     float pushSec = 0.0f;
     if (castSec > 0.1f)
     {
@@ -356,6 +360,13 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
                 && snap.foes[i].distToSelf <= PUSHBACK_CONTACT_YD)
                 ++hitters;
         pushSec = PUSHBACK_PER_HIT_SEC * float(std::min(hitters, PUSHBACK_MAX_HITS));
+        if (pushSec > 0.0f && snap.selfAbsorb > 0.0f)
+        {
+            float const incoming = float(hitters) * MELEE_HITTER_FRAC_PER_SEC * snap.selfMaxHp
+                * (castSec + pushSec);
+            float const covered = std::clamp(snap.selfAbsorb / std::max(incoming, 1.0f), 0.0f, 1.0f);
+            pushSec *= 1.0f - covered;
+        }
     }
     float const plantSec = castSec + pushSec;
     float const busySec = std::max(plantSec, float(spec.gcdMs) / 1000.0f);
@@ -417,6 +428,10 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
                 * ANTICIPATION_VALUE_SEC * imminence;
             snap.selfHp = std::min(snap.selfMaxHp, snap.selfHp + healOnly);
         }
+
+        // B13: a fresh absorb also covers pushback for LATER slots — the
+        // [Shield>FlashHeal] coupling the plan named from day one.
+        snap.selfAbsorb += proj.absorb;
     }
 
     // 2. killProgress — kill fraction plus the burst-horizon hinge (A20:
@@ -625,6 +640,10 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
         snap.selfNetDps = self->dps;
         snap.selfCcSec = float(self->ccdRemainingMs) / 1000.0f;
     }
+
+    // B13: standing school-absorb (shield up = pushback coverage).
+    for (AuraEffect const* effect : bot->GetAuraEffectsByType(SPELL_AURA_SCHOOL_ABSORB))
+        snap.selfAbsorb += float(std::max(0, effect->GetAmount()));
 
     snap.stayWindowSec = state.budget.computedMs ? state.budget.stayWindowSec : MoveBudget::FREE_SEC;
     snap.repositionGainSec = state.budget.repositionGainSec;
@@ -1108,6 +1127,13 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
         std::string planText = Acore::StringFormat("bot={} line={} score={:.2f} {} stay={:.1f}",
             bot->GetName(), LineText(best.line), best.weighted, TermsText(best.line.terms),
             state.budget.computedMs ? state.budget.stayWindowSec : -1.0f);
+        // B14: PBAoE emissions carry the victim count the engine PRICED —
+        // next to the CC ground-truth events, a short-changed scream is a
+        // one-glance diagnosis.
+        if (out.active)
+            if (AbilitySpec const* firstSpec = SpecByResolved(*book, out.spellId))
+                if (firstSpec->selfAnchoredAoE)
+                    planText += Acore::StringFormat(" victims={}", PbaoeVictimCount(root, *firstSpec));
         if (beam.size() > 1)
             planText += Acore::StringFormat(" alt1={}={:.2f} why={}",
                 LineText(beam[1].line), beam[1].weighted, WorstDeltaTerm(best.line.terms, beam[1].line.terms));

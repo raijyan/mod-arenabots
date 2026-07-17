@@ -86,6 +86,11 @@ private:
     uint32 _tickNo = 0;
     Roster _roster;
 
+    // B14 instrumentation: per-player loss-of-control transitions logged
+    // as CC events (run 6: a scream feared one of three STACKED warriors
+    // and no log could say whether the aura ever touched the other two).
+    std::unordered_map<ObjectGuid, bool> _lastCcd;
+
     // The pipeline, in tick order.
     Perception _perception;
     DifficultyFilter _difficulty;

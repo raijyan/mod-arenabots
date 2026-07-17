@@ -127,6 +127,13 @@ constexpr float PUSHBACK_PER_HIT_SEC = 0.5f;
 constexpr uint32 PUSHBACK_MAX_HITS = 2;
 constexpr float PUSHBACK_CONTACT_YD = 3.0f;
 
+// Finding B13 (Mike): absorbed hits don't push back — while the shield
+// soaks the incoming, the plant is the tooltip cast. Pushback scales by
+// the UNCOVERED fraction of expected melee incoming during the plant;
+// the incoming estimate is per-hitter, as a fraction of her max HP per
+// second (level-agnostic; refine from observed damage if it diverges).
+constexpr float MELEE_HITTER_FRAC_PER_SEC = 0.03f;
+
 // killProgress: a whole kill is worth this many score-seconds, plus a
 // gradient hinge as the focus' projected TTD crosses the burst horizon
 // (A20: gradient, never a binary execute flag).

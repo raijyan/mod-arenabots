@@ -67,6 +67,7 @@ struct WorldSnapshot
     int32 selfMaxPower = 1;
     uint32 selfStanceMask = 0;
     float selfCcSec = 0.0f;
+    float selfAbsorb = 0.0f;        // standing school-absorb (pushback coverage — B13)
     float stayWindowSec = 3600.0f;
     float repositionGainSec = 0.0f;
 
