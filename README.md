@@ -1,0 +1,66 @@
+# mod-arenabots — ArenaBrain
+
+Gladiator-grade arena bots for AzerothCore 3.3.5a (playerbots fork): a central
+**team master AI** that plays an asymmetric line-of-sight / cover game —
+healers hug cover and peek to heal, DPS pincer, everyone trades cooldowns
+around pillars.
+
+The canonical design document is [`docs/arenabrain-design.md`](docs/arenabrain-design.md).
+The executable behaviour specification is the reference sim
+[`docs/cat-and-mouse-concept-demo.html`](docs/cat-and-mouse-concept-demo.html) —
+port the sim, don't re-derive it.
+
+## Architecture in one paragraph
+
+**One brain, many bodies.** `ArenaBrain::Update()` runs on a fixed 50–100 ms
+tick and computes orders for every controlled bot centrally. Orders crossing
+the brain/core boundary are idempotent absolute state (a coordinate, a cast
+order), re-issued every tick, unconditionally. Playerbots is a hooks-only
+reference: it keeps owning bot spawning and sessions, but its AI is switched
+*off* while ArenaBrain runs (`.playerbots disable` / `.arenabots enable`), so
+there is no arbitration boundary to police. Nothing above the hook layer is
+reused — no strategies, no trigger/action system, no shared casting.
+
+## Status: build-order gate 1 — the AUTHORITY TEST
+
+Nothing else gets built until this passes (design §5): one bot traces a
+**clean circle** via re-issued `MovePoint` while an enemy attacks it, with the
+brain as sole MotionMaster writer. Stutter / park / snap-back = arbitration
+bug, and no geometry work is permitted until the circle is clean.
+
+```
+.arenabots enable            # target a bot (or .arenabots enable <name>)
+.arenabots orbit 10 12       # all controlled bots orbit: radius 10yd, period 12s
+                             # now attack the bot and watch the circle
+.arenabots status            # runtime read-back header (what is ACTUALLY running)
+.arenabots stop              # halt orbits, release movement
+.arenabots disable           # release the bot back to its own devices
+```
+
+All commands are `SEC_GAMEMASTER`. Per-order logging is `LOG_DEBUG` on the
+`arenabots` category; state changes are `LOG_INFO`. See
+`conf/arenabots.conf.dist` for the dedicated log-file appender.
+
+## Process rules (each one was paid for — design §6)
+
+1. Config claims are hypotheses until a log proves them — every state change
+   prints a runtime **read-back header**.
+2. Scope every toggle to the arena/match lifecycle, never server-wide.
+3. Invariants asserted against logs, not prose learnings.
+4. Replay/scoring harness before behaviour (`tools/flee_score.py` heritage).
+5. Cheat first (perfect information), humanise later.
+6. Findings before code on any log review.
+7. Name your movement authority first.
+
+## Install
+
+Drop into `modules/` of the AzerothCore playerbots fork and re-run CMake.
+No SQL, no core edits required by this module.
+
+## Docs
+
+- `docs/arenabrain-design.md` — design, post-mortem, build order (canonical)
+- `docs/cat-and-mouse-concept-demo.html` — reference sim (open in a browser)
+- `docs/wotlk-*-gladiator-guide.md` — class source material for priority lists
+- `docs/arena-*.md` — game sense, stratagems, team coordination, class pass
+- `tools/flee_score.py` — positional scoring harness from the previous drills

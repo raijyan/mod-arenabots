@@ -1,0 +1,122 @@
+/*
+ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license: https://github.com/azerothcore/azerothcore-wotlk/blob/master/LICENSE-AGPL3
+ */
+
+#include "ArenaBrain.h"
+
+#include "Chat.h"
+#include "ChatCommand.h"
+#include "CommandScript.h"
+#include "Common.h"
+#include "Player.h"
+#include "WorldScript.h"
+
+#include <algorithm>
+
+using namespace Acore::ChatCommands;
+
+class ArenaBotsWorldScript : public WorldScript
+{
+public:
+    ArenaBotsWorldScript() : WorldScript("ArenaBotsWorldScript", {
+        WORLDHOOK_ON_AFTER_CONFIG_LOAD,
+        WORLDHOOK_ON_UPDATE }) { }
+
+    void OnAfterConfigLoad(bool /*reload*/) override
+    {
+        sArenaBrain->LoadConfig();
+    }
+
+    void OnUpdate(uint32 diff) override
+    {
+        sArenaBrain->Update(diff);
+    }
+};
+
+class arenabots_commandscript : public CommandScript
+{
+public:
+    arenabots_commandscript() : CommandScript("arenabots_commandscript") { }
+
+    ChatCommandTable GetCommands() const override
+    {
+        static ChatCommandTable arenabotsCommandTable =
+        {
+            { "enable",  HandleEnableCommand,  SEC_GAMEMASTER, Console::No },
+            { "disable", HandleDisableCommand, SEC_GAMEMASTER, Console::No },
+            { "orbit",   HandleOrbitCommand,   SEC_GAMEMASTER, Console::No },
+            { "stop",    HandleStopCommand,    SEC_GAMEMASTER, Console::No },
+            { "status",  HandleStatusCommand,  SEC_GAMEMASTER, Console::No },
+        };
+
+        static ChatCommandTable commandTable =
+        {
+            { "arenabots", arenabotsCommandTable },
+        };
+
+        return commandTable;
+    }
+
+    static bool HandleEnableCommand(ChatHandler* handler, Optional<PlayerIdentifier> target)
+    {
+        if (!target)
+            target = PlayerIdentifier::FromTargetOrSelf(handler);
+
+        if (!target || !target->IsConnected())
+        {
+            handler->SendSysMessage("ArenaBrain: select a player or give a name.");
+            return true;
+        }
+
+        sArenaBrain->Enable(target->GetConnectedPlayer(), handler);
+        return true;
+    }
+
+    static bool HandleDisableCommand(ChatHandler* handler, Optional<PlayerIdentifier> target)
+    {
+        if (!target)
+            target = PlayerIdentifier::FromTargetOrSelf(handler);
+
+        if (!target)
+        {
+            handler->SendSysMessage("ArenaBrain: select a player or give a name.");
+            return true;
+        }
+
+        if (!sArenaBrain->Disable(target->GetGUID(), handler))
+            handler->PSendSysMessage("ArenaBrain: {} is not controlled.", target->GetName());
+
+        return true;
+    }
+
+    // Authority test (design §5 gate 1): all controlled bots orbit their
+    // current position. Attack one and watch — a clean circle proves the
+    // brain is the sole mover; stutter, parks, or snap-backs are an
+    // arbitration bug that MUST be fixed before any geometry work.
+    static bool HandleOrbitCommand(ChatHandler* handler, Optional<float> radius, Optional<uint32> periodSecs)
+    {
+        float r = std::clamp(radius.value_or(10.0f), 2.0f, 40.0f);
+        uint32 periodMs = std::clamp(periodSecs.value_or(12u), 4u, 120u) * IN_MILLISECONDS;
+
+        sArenaBrain->StartOrbit(r, periodMs, handler);
+        return true;
+    }
+
+    static bool HandleStopCommand(ChatHandler* handler)
+    {
+        sArenaBrain->StopOrbit(handler);
+        return true;
+    }
+
+    static bool HandleStatusCommand(ChatHandler* handler)
+    {
+        sArenaBrain->ReportStatus(handler);
+        return true;
+    }
+};
+
+void AddSC_arenabots()
+{
+    new ArenaBotsWorldScript();
+    new arenabots_commandscript();
+}

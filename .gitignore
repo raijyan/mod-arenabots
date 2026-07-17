@@ -1,0 +1,5 @@
+!.gitkeep
+
+*.log
+conf/*.conf
+conf/conf.sh

@@ -1,0 +1,1051 @@
+<!DOCTYPE html>
+<!--
+  CAT-AND-MOUSE SIGHT/COVER SIMULATION — reference implementation
+  ================================================================
+
+  This file is a self-contained demonstration of an asymmetric pursuit game
+  built around LINE OF SIGHT and COVER. It exists to communicate the intended
+  behaviour to anyone (human or AI) implementing the same concept in a real
+  game engine with bots. Everything meaningful is in the one <script> below.
+
+  THE SETUP
+  ---------
+  A 1000x1000 map with four solid diamond blockers (squares rotated 45°,
+  side = 1/8 of the map) centred on the 1/4 and 3/4 lines. Blockers stop
+  movement AND sight. Rays are cast from the circles to the blocker vertices
+  (with the classic ±epsilon corner wiggle) purely to visualise visibility.
+
+  THE TEAMS
+  ---------
+  HUNTERS (3): yellow (direct chaser), green (targets blue's intended hiding
+  spot — an interceptor), purple (leads blue's velocity, with the lead
+  shrinking to zero at close range so it actually converges). All spawn
+  together, top middle. Yellow can be dragged to pilot it manually.
+
+  EVADERS (2): blue (the target) and red (blue's bodyguard).
+
+  CORE RULES (tuned values as implemented)
+  ----------------------------------------
+  * Everyone moves at the same base speed (130 px/s). Circles r = 9.8.
+  * Movement AI is greedy steering: head straight at the goal; if a blocker
+    is in the way, walk a waypoint ~0.35 rad further around the blocker's
+    offset outline (shorter angular way, tie-broken when antipodal).
+  * ARCHITECTURE: brains are decoupled from movement. All decisions run on
+    a fixed 50 ms tick (think() — as if on a separate process at 20 Hz) and
+    emit only ORDERS: a coordinate to move to, a speed multiplier, ability
+    triggers. The per-frame engine loop executes standing orders verbatim
+    (capped-speed move toward the coordinate + collision push-out) and owns
+    every physical effect: contact damage, charge landings, stun roots,
+    slow wind-up, cooldown timers. Orders are stale for up to 50 ms by
+    design — mirroring a bot server feeding waypoints into a game engine.
+  * Blue's goal: a hiding point on the outline of ONE blocker, dead opposite
+    yellow, chosen by safety score =
+        min over hunters (distance-to-point / hunter's slow factor)
+        - blue's travel cost (+ detour penalty if its path there is blocked)
+        + hysteresis bonus for its current cover.
+    A slowed hunter therefore reads as ~3.3x further away, so blue escapes
+    through lanes red has tagged.
+  * Health: blue has 100 hp. Each touching hunter deals 12.5 hp/s; blue
+    constantly heals 15 hp/s (= 1.2 hunters' worth). One toucher can never
+    kill; two kill from full in 10 s; three in ~4.4 s. Dead blue respawns
+    after 3 s at its spawn point.
+  * SCARE (blue, 30 s cooldown, starts ready): fires only when it can hit
+    TWO+ hunters at once — each within 160 px AND in blue's line of sight.
+    Victims flee on randomised away-headings for 8 s. Hunters each carry a
+    SCARE BREAK (60 s cooldown, starts ready) that auto-consumes to shrug
+    off one scare — so early scares are often wasted into breaks.
+  * CHARGE (each hunter, 60 s cooldown, starts ready): triggers when blue is
+    visible and within a WINDOW of 1.2x to 3x the blocker side (150–375 px).
+    10x speed burst for 0.5 s, homing on blue, ignoring any slow (the slow
+    resumes on arrival). A charge that reaches blue ALWAYS lands (generous
+    capture radius — never grazed past between frames): it roots blue for
+    1.5 s and chunks 25 hp (1/4 max). Being scared interrupts a charge.
+  * SLOW (red): after 2 s of SUSTAINED contact (broken contact resets the
+    wind-up), the victim moves at 30% for 12 s from last touch. Red never
+    slows blue. Red's target selection scores each hunter by distance to
+    blue, treating chargers as far more urgent and scared/already-tagged
+    hunters as low priority; it intercepts 3/4 of the way along the
+    blue->threat line, glues on when touching, then rotates to the next
+    fastest threat once the tag lands.
+
+  WHY IT WORKS AS A DEMO
+  ----------------------
+  The equilibrium is emergent: hunters must pincer because one toucher is
+  harmless; blue holds cover because charges need mid-range + sightline;
+  red's tags open escape lanes that blue's scoring genuinely exploits.
+
+  KNOWN SUBOPTIMALITY + POTENTIAL IMPROVEMENTS (blue's movement)
+  --------------------------------------------------------------
+  Blue still crosses open ground too often, exposing itself to charges. The
+  root cause: its safety score evaluates DESTINATIONS, not JOURNEYS. A far
+  diamond with no hunters nearby scores well even when the straight run to
+  it spends 400 px inside enemy charge windows with clear sightlines — the
+  exact state where 25-hp hits land. Improvements, in order of value:
+
+  1. EXPOSURE-AWARE TRANSIT COST. When scoring a candidate hiding spot,
+     sample points along the path to it and penalise every stretch where
+     blue would be inside some hunter's charge window (150–375 px) with
+     line of sight — weighted heavily if that hunter's charge is off
+     cooldown. Open dashes then only win when genuinely safe.
+
+  2. COOLDOWN-AWARE TIMING. Blue has perfect information: charge cooldowns,
+     scare-break states, slow tags. Optimal play is to HOLD its current
+     diamond (orbit-defence is free against 1–2 hunters since one toucher
+     cannot kill) and only cross when crossings are discounted: charges
+     spent, the lane's guard tagged by red, or the pack freshly scared.
+
+  3. WALL-HUG ROUTING. Route between covers via the near edges of
+     intermediate diamonds so the transit itself keeps breaking line of
+     sight. A ~20% longer route that is shadowed most of the way is
+     strictly safer, because LOS is the charge trigger condition. The
+     corridors between adjacent diamonds shadow two directions at once.
+
+  4. HYSTERESIS PRICED IN HP. The flat +50 stay-put bonus is tiny against a
+     25-hp charge risk. Require the new spot to beat the current one by
+     more than the expected exposure cost of the transit; this kills the
+     marginal, fidgety crossings.
+
+  5. COORDINATE WITH RED. Prefer escape lanes whose nearest hunter is
+     tagged (partially present via the effective-distance trick); delay
+     crossings while red is mid-grapple; cross on red's patrol side.
+
+  The single highest-impact change is 1 + 2 combined:
+     score = destination safety - travel cost - transit exposure,
+  with exposure scaled by which enemy charges are live. That turns blue
+  from a serial map-crosser into something that lurks behind cover, waits
+  out cooldowns, and darts through shadowed lanes.
+
+  ==========================================================================
+  PORTING NOTES: AzerothCore / playerbots arena bots
+  ==========================================================================
+  This section is the engineering brief for implementing the above in an
+  AzerothCore server with the playerbots module. It encodes the lessons of
+  a failed two-day attempt so they are not relearned. Read it as binding.
+
+  DECISION ALREADY MADE: build a SEPARATE ARENA MODULE ("ArenaBrain"), on a
+  clean codebase (prior attempt reverted). The playerbots module is
+  REFERENCE MATERIAL ONLY — read it to learn the hooks for issuing
+  movement, reading positions, casting LOS rays; do not extend its
+  strategy/trigger/action system. That architecture is built for 5,000
+  autonomous open-world bots; we have at most 9 units in a closed arena,
+  and its movement arbitration is precisely what destroyed the previous
+  attempt (behaviours computed a position once, yielded, and were then
+  stomped by default strategies — producing bots that parked on stale
+  coordinates or visibly reverted to stock chase pathing).
+
+  Do NOT reject the separate module as "too much work handling all the
+  hooks" — that objection was raised in the previous attempt and it was
+  wrong. The playerbots fork of AzerothCore has ALREADY done the hard
+  enablement work; every hook needed (movement, position reads, LOS,
+  match lifecycle) exists and playerbots' own code demonstrates the call
+  pattern for each. Wiring hooks is bounded, linear, testable work — a
+  known list you burn down once. Fighting a mismatched architecture is
+  unbounded work — you pay it on every behaviour, forever. Write our own
+  versions where direct control matters (movement authority, the brain
+  loop); crib from playerbots where it doesn't (boilerplate, packet-level
+  mechanics, session handling).
+
+  ARCHITECTURE (mirrors this file exactly)
+  ----------------------------------------
+  * ONE brain, MANY bodies. ArenaBrain::Update() runs on a fixed tick
+    (50–100 ms) for the whole match and computes orders for ALL bots
+    centrally — it IS the "team master AI". Bots do not negotiate; the
+    brain commands. This file's think() is the reference implementation.
+  * Orders are idempotent coordinates: re-issue MovePoint(x, y, z) every
+    brain tick, every unit, unconditionally. Stale-by-50ms waypoints are
+    visually indistinguishable from continuous control (demonstrated
+    here); a missed tick degrades gracefully. Never issue deltas or
+    velocities; never issue once-and-wait.
+  * While a flagged arena match runs, SUSPEND the entire playerbots
+    strategy stack on all participating bots. The brain must be the sole
+    writer to each bot's MotionMaster. If anything else can write to it,
+    fix that FIRST — no positioning logic is debuggable until movement
+    authority is exclusive.
+  * The engine keeps what is physical (damage, roots, cooldown ticking,
+    collision); the brain keeps what is decisional (targets, ability
+    triggers). Same split as the ENGINE/BRAIN sections of this file.
+
+  FIRST MILESTONE — THE AUTHORITY TEST (do nothing else until it passes)
+  ----------------------------------------------------------------------
+  Strip all intelligence. Make one bot ORBIT A FIXED POINT at ~10 yd via
+  re-issued MovePoint while an enemy attacks it. Log every order. If the
+  bot traces a clean circle, coordinate authority is proven and the rest
+  is dropping in scoring maths. If it stutters, parks, or snaps back to
+  chasing, the bug is in movement arbitration — and no geometry work is
+  permitted until the orbit is clean. (The previous attempt spent two
+  days writing geometry patches for what was an authority bug.)
+
+  POSITIONING: SAMPLE, DON'T SOLVE
+  --------------------------------
+  Do not do analytic geometry against pillar meshes. Ray budget is a
+  non-issue (9 units, trivial map): generate candidate points on rings
+  around each pillar (plus a coarse arena grid if needed), then score
+  every candidate with this file's formula:
+      score = min over enemies (time-to-reach, slowed enemies discounted)
+            - own navmesh path cost to the candidate
+            - transit exposure (segments of the path inside an enemy
+              charge/intercept window WITH line of sight, weighted by
+              which enemy cooldowns are live)
+            + hysteresis bonus for the current target (priced in real
+              cost, not a token constant)
+    LOS per candidate = the engine's native vmaps raycast. 64 candidates
+    x 9 units x a few enemies is a few thousand rays per tick: free.
+    Re-evaluate EVERY brain tick. The "never caught by a same-speed
+    single attacker" property is emergent from continuous re-targeting
+    around cover — it needs no special code.
+
+  PROCESS RULES (each one is a paid-for lesson)
+  ---------------------------------------------
+  1. CONFIG CLAIMS ARE HYPOTHESES UNTIL A LOG PROVES THEM. Every fight
+     log begins with a runtime READ-BACK header: the live values of every
+     relevant switch (movement smoothing, active strategies per bot,
+     brain tick rate, current MotionMaster owner). "I disabled X" in chat
+     counts for nothing; the log is the only witness. This catches both
+     never-actually-changed and silently-reverted-after-rebuild.
+  2. SCOPE EVERY TOGGLE TO THE ARENA. Changes ride the match lifecycle
+     (set on arena start, restored on end) — never server-wide config
+     flips. The movement-smoothing system is the canonical example: it
+     must be off INSIDE the arena and untouched everywhere else.
+  3. INVARIANTS, NOT "LEARNINGS". No prose lesson lists. Three assertions
+     checked automatically against every fight's JSON log:
+       a. each bot's ordered coordinate changes whenever its primary
+          threat moves more than ~2 yd;
+       b. orders are re-issued at least every brain tick;
+       c. once in cover, LOS from pursuer to bot is broken for the
+          majority of ticks.
+     A run that violates one FAILS, loudly. Regressions become visible
+     the run they happen, not days later.
+  4. REPLAY HARNESS BEFORE BEHAVIOUR. Movements already log to JSON;
+     build the canvas replay of the test map (visually modelled on this
+     file: units, cover, rays, order markers) before iterating further.
+     Log each bot's CURRENT ORDERED COORDINATE alongside its position —
+     "target never moved" must be a one-glance diagnosis.
+  5. CHEAT FIRST, HUMANISE LATER. Bots start with perfect information
+     (exact positions, cooldowns, LOS — as in this sim) and maximum
+     precision. Difficulty scaling (reaction delay, information hiding,
+     smoothing back on) is applied afterwards as deliberate degradation.
+     Building polite/limited bots first buries logic bugs under noise.
+
+  CONCEPT -> ENGINE DICTIONARY
+  ----------------------------
+    think() 50ms tick        -> ArenaBrain::Update() on its own timer
+    unit.order = {x, y}      -> MovePoint(x, y, z), re-issued per tick
+    hasLineOfSight()         -> vmaps LOS raycast (native)
+    steer()/outline waypoint -> navmesh pathing handles it; add threat
+                                cost via candidate scoring, since the
+                                navmesh optimises distance only and will
+                                happily path THROUGH an enemy
+    blockers[]               -> per-map cover list (pillar ring samples)
+    scare/charge/slow rules  -> the actual class kits; keep the same
+                                brain/engine split for triggers vs effects
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sight Blocker Ray Casting</title>
+<style>
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #12141a;
+    font-family: system-ui, sans-serif;
+  }
+  canvas {
+    max-width: 95vmin;
+    max-height: 95vmin;
+    border-radius: 8px;
+    cursor: grab;
+    touch-action: none;
+  }
+  canvas.dragging { cursor: grabbing; }
+</style>
+</head>
+<body>
+<canvas id="map" width="1000" height="1000"></canvas>
+<script>
+(() => {
+  const canvas = document.getElementById('map');
+  const ctx = canvas.getContext('2d');
+
+  const SIZE = 1000;
+  const BLOCK = (SIZE / 12) * 1.5;   // blockers are 50% larger than the original 12th
+
+  // 4 diamond blockers (squares rotated 45°) in a 2x2 grid, centred on the
+  // 1/4 and 3/4 lines.
+  const blockers = [];
+  for (const cx of [SIZE / 4, (3 * SIZE) / 4]) {
+    for (const cy of [SIZE / 4, (3 * SIZE) / 4]) {
+      blockers.push({ cx, cy });
+    }
+  }
+  const DIAG = BLOCK * Math.SQRT1_2; // centre-to-vertex distance of a diamond
+
+  // Rotate between world space and a diamond's local frame, where the diamond
+  // is an ordinary axis-aligned square of side BLOCK. All the square geometry
+  // (nearest point, offset outline) runs in local space and rotates back.
+  const ROT = Math.SQRT1_2; // cos 45° = sin 45°
+  function toLocal(dx, dy) { return [(dx + dy) * ROT, (dy - dx) * ROT]; }
+  function toWorld(dx, dy) { return [(dx - dy) * ROT, (dx + dy) * ROT]; }
+
+  function blockerSegments(b) {
+    return [
+      [b.cx, b.cy - DIAG, b.cx + DIAG, b.cy],
+      [b.cx + DIAG, b.cy, b.cx, b.cy + DIAG],
+      [b.cx, b.cy + DIAG, b.cx - DIAG, b.cy],
+      [b.cx - DIAG, b.cy, b.cx, b.cy - DIAG],
+    ];
+  }
+
+  const R = 14 * 0.7;        // circles are 30% smaller
+  const SPEED = 260 / 2;     // everyone moves at half speed
+
+  // the hunting pack starts bunched together, top middle
+  const yellowCircle = { x: SIZE / 2, y: 60, r: R, speed: SPEED, scaredFor: 0, charging: 0, chargeCooldown: 0, scareBreakCooldown: 0 };      // hunts blue (drag to override)
+  const greenCircle  = { x: SIZE / 2 - 60, y: 60, r: R, speed: SPEED, scaredFor: 0, charging: 0, chargeCooldown: 0, scareBreakCooldown: 0 }; // cuts off blue's hiding spot
+  const purpleCircle = { x: SIZE / 2 + 60, y: 60, r: R, speed: SPEED, scaredFor: 0, charging: 0, chargeCooldown: 0, scareBreakCooldown: 0 }; // leads blue's movement
+  const blueCircle   = {
+    x: SIZE / 2, y: SIZE - 60, r: R, speed: SPEED,          // hides behind cover
+    hp: 100, maxHp: 100, alive: true, respawnIn: 0, vx: 0, vy: 0, stunnedFor: 0,
+  };
+  const redCircle    = { x: SIZE / 2, y: SIZE - 130, r: R, speed: SPEED }; // blue's bodyguard
+
+  const hunters = [yellowCircle, greenCircle, purpleCircle];
+
+  // red slows its victim by 70% after 2s of sustained contact, lingering 12s
+  // after the last touch
+  const SLOW_MULT = 0.3;
+  const SLOW_DURATION = 12;
+  const SLOW_APPLY_TIME = 2;
+
+  function isTouching(a, b) {
+    return Math.hypot(a.x - b.x, a.y - b.y) <= a.r + b.r;
+  }
+
+  // Decisions run on a fixed 50ms "bot brain" tick, as if computed on a
+  // separate process: each tick reads the world and emits only ORDERS — a
+  // coordinate the unit must move to, a speed multiplier, and ability
+  // triggers. The per-frame engine loop just executes orders (capped-speed
+  // move toward the coordinate + collision push-out) and owns all physical
+  // effects: contact damage, charge landings, stuns, slow wind-up, timers.
+  const DECISION_INTERVAL = 0.05;
+  let thinkTimer = DECISION_INTERVAL; // think on the very first frame
+  let blueTarget = null;              // blue's chosen hiding spot (read by green + render)
+
+  // blue's scare ability
+  const SCARE_COOLDOWN = 30;  // seconds between uses
+  const SCARE_DURATION = 8;   // seconds hunters stay scared
+  const SCARE_RANGE = 160;    // must be this close to blue
+  let scareReadyIn = 0;       // starts available
+  let scareFlash = 0;
+
+  // touch damage: one hunter can never kill (heal outpaces it), two kill from
+  // full in exactly 10s, three kill in ~4.4s
+  const DAMAGE_PER_TOUCHER = 12.5;                 // hp/sec per hunter in contact
+  const HEAL_RATE = 1.2 * DAMAGE_PER_TOUCHER;      // blue heals like 1.2 hunters' worth
+  const RESPAWN_DELAY = 3;                         // seconds
+
+  // hunters' charge ability
+  const CHARGE_COOLDOWN = 60;         // seconds between uses, per hunter
+  const CHARGE_DURATION = 0.5;        // seconds of burst
+  const CHARGE_MIN = 1.2 * BLOCK;     // too close: no point charging
+  const CHARGE_MAX = 3 * BLOCK;       // too far: out of charge range
+  const CHARGE_MULT = 10;             // speed multiplier while charging
+  const SCARE_BREAK_COOLDOWN = 60;    // hunters shrug off one scare per minute
+  const STUN_DURATION = 1.5;          // landing a charge roots blue on the spot
+
+  // ---- geometry -----------------------------------------------------------
+
+  // All occluding segments: blocker edges + the outer walls
+  // (walls guarantee every ray terminates somewhere).
+  function collectSegments() {
+    const segs = [];
+    for (const b of blockers) {
+      segs.push(...blockerSegments(b));
+    }
+    segs.push([0, 0, SIZE, 0]);
+    segs.push([SIZE, 0, SIZE, SIZE]);
+    segs.push([SIZE, SIZE, 0, SIZE]);
+    segs.push([0, SIZE, 0, 0]);
+    return segs;
+  }
+
+  // Nearest parametric hit of ray (ox,oy)+t*(dx,dy) against all segments.
+  function castRay(ox, oy, dx, dy, segs) {
+    let closest = Infinity;
+    for (const [x1, y1, x2, y2] of segs) {
+      const sx = x2 - x1, sy = y2 - y1;
+      const denom = dx * sy - dy * sx;
+      if (Math.abs(denom) < 1e-12) continue;
+      const t = ((x1 - ox) * sy - (y1 - oy) * sx) / denom; // along ray
+      const u = ((x1 - ox) * dy - (y1 - oy) * dx) / denom; // along segment
+      if (t > 1e-6 && u >= 0 && u <= 1 && t < closest) closest = t;
+    }
+    return closest;
+  }
+
+  // Rays from a circle: one toward the other circle, plus three toward every
+  // blocker corner (exact angle and a tiny wiggle either side so rays slide
+  // past corners, the classic 2d-visibility trick).
+  function raysFrom(circle, other, segs) {
+    const angles = [Math.atan2(other.y - circle.y, other.x - circle.x)];
+    for (const b of blockers) {
+      const corners = [
+        [b.cx, b.cy - DIAG], [b.cx + DIAG, b.cy],
+        [b.cx, b.cy + DIAG], [b.cx - DIAG, b.cy],
+      ];
+      for (const [cx, cy] of corners) {
+        const a = Math.atan2(cy - circle.y, cx - circle.x);
+        angles.push(a - 0.0001, a, a + 0.0001);
+      }
+    }
+    const rays = [];
+    for (const a of angles) {
+      const dx = Math.cos(a), dy = Math.sin(a);
+      const t = castRay(circle.x, circle.y, dx, dy, segs);
+      if (t < Infinity) {
+        rays.push([circle.x + dx * t, circle.y + dy * t]);
+      }
+    }
+    return rays;
+  }
+
+  // Can the two circles see each other? (no blocker hit before reaching the target)
+  function hasLineOfSight(a, b, segs) {
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist === 0) return true;
+    const t = castRay(a.x, a.y, dx / dist, dy / dist, segs);
+    return t >= dist - 1e-6;
+  }
+
+  // ---- solid blockers: circles can never overlap a square -----------------
+
+  function clampToMap(c) {
+    c.x = Math.min(SIZE - c.r, Math.max(c.r, c.x));
+    c.y = Math.min(SIZE - c.r, Math.max(c.r, c.y));
+  }
+
+  function pushOutOfBlockers(c) {
+    const H = BLOCK / 2;
+    for (const b of blockers) {
+      // work in the diamond's local frame, where it is an axis-aligned square
+      const [lx, ly] = toLocal(c.x - b.cx, c.y - b.cy);
+      const nx = Math.max(-H, Math.min(lx, H));
+      const ny = Math.max(-H, Math.min(ly, H));
+      const dx = lx - nx, dy = ly - ny;
+      const d = Math.hypot(dx, dy);
+      if (d >= c.r) continue;
+      let ox, oy;
+      if (d > 0) {
+        ox = nx + (dx / d) * c.r;
+        oy = ny + (dy / d) * c.r;
+      } else {
+        // centre is inside the square: eject along the shallowest axis
+        const left = lx + H, right = H - lx, top = ly + H, bottom = H - ly;
+        const m = Math.min(left, right, top, bottom);
+        ox = lx; oy = ly;
+        if (m === left) ox = -H - c.r;
+        else if (m === right) ox = H + c.r;
+        else if (m === top) oy = -H - c.r;
+        else oy = H + c.r;
+      }
+      const [wx, wy] = toWorld(ox, oy);
+      c.x = b.cx + wx;
+      c.y = b.cy + wy;
+    }
+  }
+
+  // ---- blue orbiter -------------------------------------------------------
+
+  // Distance along unit direction (dx,dy) from the square's centre to the
+  // point whose distance from the square is exactly `gap`. This is the
+  // square's offset outline: flat along the faces, arcs around the corners.
+  function outlineDistance(halfSize, dx, dy, gap) {
+    const ax = Math.abs(dx), ay = Math.abs(dy);
+    // face regions: the closest point on the square is on a flat edge
+    if (ax > 0) {
+      const t = (halfSize + gap) / ax;
+      if (t * ay <= halfSize) return t;
+    }
+    if (ay > 0) {
+      const t = (halfSize + gap) / ay;
+      if (t * ax <= halfSize) return t;
+    }
+    // corner region: the closest point on the square is the corner itself —
+    // solve (t*ax - h)^2 + (t*ay - h)^2 = gap^2 for the outer root
+    const A = ax * ax + ay * ay;
+    const B = -2 * halfSize * (ax + ay);
+    const C = 2 * halfSize * halfSize - gap * gap;
+    return (-B + Math.sqrt(B * B - 4 * A * C)) / (2 * A);
+  }
+
+  // The hiding point a given square offers: on its outline, dead opposite
+  // yellow, touching the square.
+  function hidePointFor(b) {
+    const angle = Math.atan2(b.cy - yellowCircle.y, b.cx - yellowCircle.x);
+    const dx = Math.cos(angle), dy = Math.sin(angle);
+    const [ldx, ldy] = toLocal(dx, dy);
+    const t = outlineDistance(BLOCK / 2, ldx, ldy, blueCircle.r + 0.5);
+    return { x: b.cx + dx * t, y: b.cy + dy * t, blocker: b };
+  }
+
+  // Blue's goal: whichever square's hiding point is SAFEST, not merely the
+  // square nearest yellow. Safety = yellow's distance to that point minus
+  // blue's cost to get there (with a detour penalty when blue's path to it is
+  // blocked). Hysteresis favours the current square so blue doesn't dither
+  // between two equally good options every frame.
+  let currentCover = null;
+
+  function computeBlueTarget() {
+    let best = null, bestScore = -Infinity;
+    for (const b of blockers) {
+      const h = hidePointFor(b);
+      let blueCost = Math.hypot(h.x - blueCircle.x, h.y - blueCircle.y);
+      if (firstBlockerOnPath(blueCircle, h)) blueCost += BLOCK * 1.5;
+      // slowed hunters are effectively further away — blue exploits red's
+      // tags by escaping past the hunters that can't keep up
+      const hunterDist = Math.min(
+        ...hunters.map((c) => Math.hypot(h.x - c.x, h.y - c.y) / (c.slowMult ?? 1)),
+      );
+      let score = hunterDist - blueCost;
+      if (b === currentCover) score += 50;
+      if (score > bestScore) { bestScore = score; best = h; }
+    }
+    currentCover = best.blocker;
+    return best;
+  }
+
+  // First blocker whose square the straight segment from `from` to `to`
+  // passes through, or null if the path is clear.
+  function firstBlockerOnPath(from, to) {
+    const dx = to.x - from.x, dy = to.y - from.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 1e-9) return null;
+    let best = null, bestT = dist;
+    for (const b of blockers) {
+      const t = castRay(from.x, from.y, dx / dist, dy / dist, blockerSegments(b));
+      if (t < bestT) { bestT = t; best = b; }
+    }
+    return best;
+  }
+
+  // Where `mover` should actually head this frame. Straight at the target
+  // when the path is clear; otherwise a waypoint a little further around the
+  // obstructing square's outline (the shorter way), so it wraps the perimeter
+  // instead of pushing uselessly into the wall.
+  function steer(mover, target) {
+    const b = firstBlockerOnPath(mover, target);
+    if (!b) return target;
+    const aMover = Math.atan2(mover.y - b.cy, mover.x - b.cx);
+    const aTarget = Math.atan2(target.y - b.cy, target.x - b.cx);
+    let diff = aTarget - aMover;
+    while (diff > Math.PI) diff -= 2 * Math.PI;
+    while (diff < -Math.PI) diff += 2 * Math.PI;
+    const dir = diff === 0 ? 1 : Math.sign(diff); // tie-break the antipodal case
+    const a = aMover + dir * Math.min(0.35, Math.abs(diff) || 0.35);
+    const dx = Math.cos(a), dy = Math.sin(a);
+    const [ldx, ldy] = toLocal(dx, dy);
+    const t = outlineDistance(BLOCK / 2, ldx, ldy, mover.r + 0.5);
+    return { x: b.cx + dx * t, y: b.cy + dy * t };
+  }
+
+  // BRAIN: decide a hunter's order for this decision tick. Scared hunters
+  // flee blue along a random heading (re-rolled every half second or so);
+  // chargers burst straight at blue; otherwise each hunter runs its role.
+  function thinkHunter(h) {
+    if (h === yellowCircle && dragging) { h.order = null; return; }
+    if (h.scaredFor > 0) {
+      h.fleeRetimer = (h.fleeRetimer ?? 0) - DECISION_INTERVAL;
+      if (h.fleeRetimer <= 0) {
+        const away = Math.atan2(h.y - blueCircle.y, h.x - blueCircle.x);
+        h.fleeAngle = away + (Math.random() - 0.5) * Math.PI; // random, biased away from blue
+        h.fleeRetimer = 0.4 + Math.random() * 0.6;
+      }
+      h.order = steer(h, {
+        x: h.x + Math.cos(h.fleeAngle) * 80,
+        y: h.y + Math.sin(h.fleeAngle) * 80,
+      });
+      h.orderMult = 1;
+      return;
+    }
+    if (h.charging > 0) {
+      // a charge ignores red's slow — dividing it back out cancels the
+      // slowMult applied at execution time. The debuff timer keeps ticking,
+      // so the hunter is slowed again the moment the burst ends.
+      h.order = { x: blueCircle.x, y: blueCircle.y };
+      h.orderMult = CHARGE_MULT / (h.slowMult ?? 1);
+      return;
+    }
+    let target;
+    if (h === yellowCircle) {
+      // direct chase
+      target = { x: blueCircle.x, y: blueCircle.y };
+    } else if (h === greenCircle) {
+      // interceptor: camp blue's intended hiding spot
+      target = blueTarget ?? { x: blueCircle.x, y: blueCircle.y };
+    } else {
+      // lead pursuit, with the lead shrinking to zero at close range
+      const d = Math.hypot(blueCircle.x - h.x, blueCircle.y - h.y);
+      const lead = Math.max(0, Math.min(1, (d - 100) / 200));
+      target = {
+        x: Math.min(SIZE, Math.max(0, blueCircle.x + blueCircle.vx * lead)),
+        y: Math.min(SIZE, Math.max(0, blueCircle.y + blueCircle.vy * lead)),
+      };
+    }
+    h.order = steer(h, target);
+    h.orderMult = 1;
+  }
+
+  // BRAIN: red's keep-away. Pick the most dangerous hunter (closest to blue,
+  // with chargers treated as far more urgent, and scared or already-slowed
+  // hunters as much less pressing — a lingering slow means the tag job is
+  // done, so red is free to peel off and intercept the next fastest threat)
+  // and body-block it: glue on once touching, otherwise take up an intercept
+  // position on the hunter's side of the line between it and blue.
+  function thinkRed() {
+    let threat = null, best = Infinity;
+    for (const h of hunters) {
+      let d = Math.hypot(h.x - blueCircle.x, h.y - blueCircle.y);
+      if (h.charging > 0) d -= 400;
+      if (h.scaredFor > 0) d += 600;
+      if (h.slowedFor > 1) d += 450; // already tagged: low priority until it wears off
+      if (d < best) { best = d; threat = h; }
+    }
+    const target = isTouching(redCircle, threat)
+      ? { x: threat.x, y: threat.y }
+      : {
+          x: blueCircle.x + (threat.x - blueCircle.x) * 0.75,
+          y: blueCircle.y + (threat.y - blueCircle.y) * 0.75,
+        };
+    redCircle.order = steer(redCircle, target);
+    redCircle.orderMult = 1;
+  }
+
+  // Blue fires its scare when off cooldown, but only when it can hit at least
+  // TWO hunters at once (each must be within range and visible) — a single
+  // hunter can't kill it, so the scare is saved for the real threat.
+  function maybeScare(segs) {
+    if (scareReadyIn > 0) return;
+    const victims = hunters.filter((h) =>
+      Math.hypot(h.x - blueCircle.x, h.y - blueCircle.y) <= SCARE_RANGE
+      && hasLineOfSight(blueCircle, h, segs));
+    if (victims.length < 2) return;
+    for (const v of victims) {
+      if (v.scareBreakCooldown === 0) {
+        // shrugs the fear off — once per minute
+        v.scareBreakCooldown = SCARE_BREAK_COOLDOWN;
+        v.scareBreakFlash = 0.4;
+        continue;
+      }
+      v.scaredFor = SCARE_DURATION;
+      v.fleeRetimer = 0;
+      v.charging = 0; // fear interrupts a charge
+    }
+    scareReadyIn = SCARE_COOLDOWN;
+    scareFlash = 0.5;
+  }
+
+  // BRAIN: one full decision pass for every unit. Reads the world, emits
+  // orders and ability triggers. This is the only place decisions happen;
+  // in a real engine this function runs on a separate process at 20Hz and
+  // only the order coordinates cross the boundary.
+  function think(segs) {
+    if (!blueCircle.alive) {
+      blueTarget = null;
+      blueCircle.order = null;
+      for (const h of hunters) h.order = null;
+      redCircle.order = null;
+      return;
+    }
+
+    maybeScare(segs);
+
+    // hunters trigger their charge: off cooldown, blue visible, and inside
+    // the charge window — not too close, not too far
+    for (const h of hunters) {
+      if (h === yellowCircle && dragging) continue;
+      if (h.scaredFor > 0 || h.charging > 0 || h.chargeCooldown > 0) continue;
+      const d = Math.hypot(h.x - blueCircle.x, h.y - blueCircle.y);
+      if (d >= CHARGE_MIN && d <= CHARGE_MAX && hasLineOfSight(h, blueCircle, segs)) {
+        h.charging = CHARGE_DURATION;
+        h.chargeCooldown = CHARGE_COOLDOWN;
+        h.chargeHit = false; // each charge lands at most once
+      }
+    }
+
+    blueTarget = computeBlueTarget();
+    blueCircle.order = steer(blueCircle, blueTarget);
+    blueCircle.orderMult = 1;
+
+    for (const h of hunters) thinkHunter(h);
+    thinkRed();
+  }
+
+  // ENGINE: execute a unit's standing order — move straight toward the
+  // ordered coordinate at capped speed. No decisions here; the order stays
+  // fixed until the brain's next tick replaces it.
+  function moveToOrder(c, dt) {
+    if (!c.order) return;
+    const dx = c.order.x - c.x, dy = c.order.y - c.y;
+    const dist = Math.hypot(dx, dy);
+    const step = c.speed * (c.orderMult ?? 1) * (c.slowMult ?? 1) * dt;
+    if (dist <= step) {
+      c.x = c.order.x;
+      c.y = c.order.y;
+    } else if (dist > 0) {
+      c.x += (dx / dist) * step;
+      c.y += (dy / dist) * step;
+    }
+    clampToMap(c);
+    pushOutOfBlockers(c);
+  }
+
+  // ---- drawing ------------------------------------------------------------
+
+  function drawRays(circle, other, segs, color) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    for (const [hx, hy] of raysFrom(circle, other, segs)) {
+      ctx.beginPath();
+      ctx.moveTo(circle.x, circle.y);
+      ctx.lineTo(hx, hy);
+      ctx.stroke();
+    }
+  }
+
+  function drawCircle(c, fill) {
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, c.r, 0, Math.PI * 2);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#fff';
+    ctx.stroke();
+  }
+
+  function render(target) {
+    const orbited = target ? target.blocker : null;
+    const segs = collectSegments();
+
+    ctx.fillStyle = '#1b1e27';
+    ctx.fillRect(0, 0, SIZE, SIZE);
+
+    // rays (drawn under everything else)
+    drawRays(yellowCircle, blueCircle, segs, 'rgba(255, 205, 70, 0.45)');
+    drawRays(greenCircle, blueCircle, segs, 'rgba(110, 220, 140, 0.3)');
+    drawRays(purpleCircle, blueCircle, segs, 'rgba(180, 140, 255, 0.3)');
+    const seen = blueCircle.alive && hasLineOfSight(yellowCircle, blueCircle, segs);
+    if (blueCircle.alive) {
+      drawRays(blueCircle, yellowCircle, segs, 'rgba(90, 170, 255, 0.45)');
+
+      // direct sight line between yellow and blue
+      ctx.beginPath();
+      ctx.moveTo(yellowCircle.x, yellowCircle.y);
+      ctx.lineTo(blueCircle.x, blueCircle.y);
+      ctx.lineWidth = 3;
+      ctx.setLineDash(seen ? [] : [8, 8]);
+      ctx.strokeStyle = seen ? 'rgba(80, 220, 120, 0.9)' : 'rgba(235, 80, 80, 0.55)';
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // sight blockers (highlight the one blue is orbiting)
+    for (const b of blockers) {
+      ctx.beginPath();
+      ctx.moveTo(b.cx, b.cy - DIAG);
+      ctx.lineTo(b.cx + DIAG, b.cy);
+      ctx.lineTo(b.cx, b.cy + DIAG);
+      ctx.lineTo(b.cx - DIAG, b.cy);
+      ctx.closePath();
+      ctx.fillStyle = b === orbited ? '#414b63' : '#39404f';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = b === orbited ? '#7f92c0' : '#5a657d';
+      ctx.stroke();
+    }
+
+    // map border
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#5a657d';
+    ctx.strokeRect(0, 0, SIZE, SIZE);
+
+    // ghost marker where blue is trying to get to
+    if (target && Math.hypot(target.x - blueCircle.x, target.y - blueCircle.y) > 1) {
+      ctx.beginPath();
+      ctx.arc(target.x, target.y, blueCircle.r, 0, Math.PI * 2);
+      ctx.setLineDash([4, 4]);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = 'rgba(90, 170, 255, 0.5)';
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // scare blast flash, expanding out from blue
+    if (scareFlash > 0) {
+      const progress = 1 - scareFlash / 0.5;
+      ctx.beginPath();
+      ctx.arc(blueCircle.x, blueCircle.y, blueCircle.r + progress * SCARE_RANGE, 0, Math.PI * 2);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = `rgba(90, 170, 255, ${0.8 * (1 - progress)})`;
+      ctx.stroke();
+    }
+
+    drawCircle(yellowCircle, '#ffcd46');
+    drawCircle(greenCircle, '#6fdc8c');
+    drawCircle(purpleCircle, '#b48cff');
+    drawCircle(redCircle, '#ff6b6b');
+    drawCircle(blueCircle, blueCircle.alive ? '#5aaaff' : '#4a5261');
+
+    // red ring around any hunter carrying the slow debuff; a growing arc
+    // shows the 2s wind-up on a hunter red is still grappling
+    for (const c of hunters) {
+      if ((c.slowMult ?? 1) !== 1) {
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, c.r + 6, 0, Math.PI * 2);
+        ctx.setLineDash([5, 4]);
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = 'rgba(255, 107, 107, 0.85)';
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else if ((c.redContact ?? 0) > 0) {
+        const progress = Math.min(1, c.redContact / SLOW_APPLY_TIME);
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, c.r + 6, -Math.PI / 2, -Math.PI / 2 + progress * Math.PI * 2);
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'rgba(255, 107, 107, 0.85)';
+        ctx.stroke();
+      }
+    }
+
+    // blue's health bar
+    if (blueCircle.alive) {
+      const barW = 44, barH = 6;
+      const bx = blueCircle.x - barW / 2;
+      const by = blueCircle.y - blueCircle.r - 16;
+      const frac = blueCircle.hp / blueCircle.maxHp;
+      ctx.fillStyle = 'rgba(0,0,0,0.5)';
+      ctx.fillRect(bx, by, barW, barH);
+      ctx.fillStyle = frac > 0.5 ? '#50dc78' : frac > 0.25 ? '#ffcd46' : '#eb5050';
+      ctx.fillRect(bx, by, barW * frac, barH);
+    }
+
+    // jitter ring around scared hunters, bright ring around charging ones
+    for (const h of hunters) {
+      if (h.scaredFor > 0) {
+        ctx.beginPath();
+        ctx.arc(h.x, h.y, h.r + 6, 0, Math.PI * 2);
+        ctx.setLineDash([3, 5]);
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = 'rgba(235, 120, 235, 0.8)';
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else if (h.charging > 0) {
+        ctx.beginPath();
+        ctx.arc(h.x, h.y, h.r + 5, 0, Math.PI * 2);
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+        ctx.stroke();
+      }
+      if ((h.scareBreakFlash ?? 0) > 0) {
+        // popping ring: this hunter just shrugged off a scare
+        const p = 1 - h.scareBreakFlash / 0.4;
+        ctx.beginPath();
+        ctx.arc(h.x, h.y, h.r + 4 + p * 20, 0, Math.PI * 2);
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = `rgba(235, 120, 235, ${0.9 * (1 - p)})`;
+        ctx.stroke();
+      }
+    }
+
+    // stun ring: blue rooted by a landed charge
+    if (blueCircle.alive && blueCircle.stunnedFor > 0) {
+      ctx.beginPath();
+      ctx.arc(blueCircle.x, blueCircle.y, blueCircle.r + 6, 0, Math.PI * 2);
+      ctx.setLineDash([2, 4]);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    const touching = blueCircle.alive && hunters.some((h) =>
+      Math.hypot(blueCircle.x - h.x, blueCircle.y - h.y) <= h.r + blueCircle.r);
+    ctx.font = '20px system-ui, sans-serif';
+    if (!blueCircle.alive) {
+      ctx.fillStyle = 'rgba(235, 120, 120, 0.9)';
+      ctx.fillText(`blue eliminated — respawning in ${Math.ceil(blueCircle.respawnIn)}s`, 16, 30);
+    } else {
+      ctx.fillStyle = touching ? 'rgba(120, 235, 140, 0.9)' : 'rgba(255,255,255,0.6)';
+      ctx.fillText(
+        touching ? 'CONTACT!' : (seen ? 'line of sight: clear' : 'line of sight: blocked'),
+        16, 30,
+      );
+      ctx.fillStyle = 'rgba(255,255,255,0.6)';
+      ctx.fillText(
+        scareReadyIn === 0 ? 'scare: ready' : `scare: ${Math.ceil(scareReadyIn)}s`,
+        16, 56,
+      );
+      const chargeLabel = (h) => h.charging > 0 ? 'CHARGING'
+        : h.chargeCooldown === 0 ? 'ready' : `${Math.ceil(h.chargeCooldown)}s`;
+      ctx.fillText(
+        `charge — yellow: ${chargeLabel(yellowCircle)} · green: ${chargeLabel(greenCircle)} · purple: ${chargeLabel(purpleCircle)}`,
+        16, 82,
+      );
+      const breakLabel = (h) => h.scareBreakCooldown === 0 ? 'ready' : `${Math.ceil(h.scareBreakCooldown)}s`;
+      ctx.fillText(
+        `scare break — yellow: ${breakLabel(yellowCircle)} · green: ${breakLabel(greenCircle)} · purple: ${breakLabel(purpleCircle)}`,
+        16, 108,
+      );
+    }
+  }
+
+  // ---- dragging -----------------------------------------------------------
+
+  let dragging = null;
+
+  function canvasPoint(e) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: ((e.clientX - rect.left) / rect.width) * SIZE,
+      y: ((e.clientY - rect.top) / rect.height) * SIZE,
+    };
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    const p = canvasPoint(e);
+    if (Math.hypot(p.x - yellowCircle.x, p.y - yellowCircle.y) <= yellowCircle.r * 2.5) {
+      dragging = yellowCircle;
+      canvas.classList.add('dragging');
+      canvas.setPointerCapture(e.pointerId);
+    }
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    const p = canvasPoint(e);
+    dragging.x = p.x;
+    dragging.y = p.y;
+    clampToMap(dragging);
+    pushOutOfBlockers(dragging);
+  });
+
+  const endDrag = () => {
+    dragging = null;
+    canvas.classList.remove('dragging');
+  };
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+
+  // ---- animation loop -------------------------------------------------------
+
+  let lastTime = performance.now();
+
+  function tick(now) {
+    const dt = Math.min((now - lastTime) / 1000, 0.05); // clamp tab-switch jumps
+    lastTime = now;
+
+    // --- ENGINE: continuous timers ---
+    scareReadyIn = Math.max(0, scareReadyIn - dt);
+    scareFlash = Math.max(0, scareFlash - dt);
+    for (const h of hunters) {
+      h.chargeCooldown = Math.max(0, h.chargeCooldown - dt);
+      h.charging = Math.max(0, h.charging - dt);
+      h.scareBreakCooldown = Math.max(0, h.scareBreakCooldown - dt);
+      h.scareBreakFlash = Math.max(0, (h.scareBreakFlash ?? 0) - dt);
+      h.scaredFor = Math.max(0, h.scaredFor - dt);
+    }
+
+    // --- ENGINE: red's slow is physical contact, so the engine owns the
+    // wind-up — 2s of sustained contact to take hold, lingering 12s after
+    // the last touch. Hunters only; red never hampers its own teammate.
+    for (const h of hunters) {
+      h.slowedFor = Math.max(0, (h.slowedFor ?? 0) - dt);
+      if (isTouching(h, redCircle)) {
+        h.redContact = (h.redContact ?? 0) + dt;
+        if (h.redContact >= SLOW_APPLY_TIME) h.slowedFor = SLOW_DURATION;
+      } else {
+        h.redContact = 0; // contact broken: the wind-up starts over
+      }
+      h.slowMult = h.slowedFor > 0 ? SLOW_MULT : 1;
+    }
+
+    if (blueCircle.alive) {
+      // --- ENGINE: charge landings are physical contact. A landed charge
+      // roots blue on the spot and chunks 1/4 of its max hp; the generous
+      // capture radius means a charge that reaches blue always counts.
+      for (const h of hunters) {
+        if (h.charging > 0 && !h.chargeHit
+          && Math.hypot(h.x - blueCircle.x, h.y - blueCircle.y)
+            <= h.r + blueCircle.r + 20) {
+          h.chargeHit = true;
+          blueCircle.stunnedFor = Math.max(blueCircle.stunnedFor, STUN_DURATION);
+          blueCircle.hp -= blueCircle.maxHp / 4;
+        }
+      }
+      blueCircle.stunnedFor = Math.max(0, blueCircle.stunnedFor - dt);
+
+      // --- ENGINE: touch damage vs constant healing
+      const touchers = hunters.filter((h) =>
+        Math.hypot(h.x - blueCircle.x, h.y - blueCircle.y) <= h.r + blueCircle.r).length;
+      blueCircle.hp = Math.min(
+        blueCircle.maxHp,
+        blueCircle.hp + (HEAL_RATE - touchers * DAMAGE_PER_TOUCHER) * dt,
+      );
+      if (blueCircle.hp <= 0) {
+        blueCircle.hp = 0;
+        blueCircle.alive = false;
+        blueCircle.respawnIn = RESPAWN_DELAY;
+      }
+    } else {
+      blueCircle.respawnIn -= dt;
+      if (blueCircle.respawnIn <= 0) {
+        blueCircle.x = SIZE / 2;
+        blueCircle.y = SIZE - 60;
+        blueCircle.hp = blueCircle.maxHp;
+        blueCircle.alive = true;
+        blueCircle.vx = blueCircle.vy = 0;
+        blueCircle.stunnedFor = 0;
+        scareReadyIn = 0;
+        currentCover = null;
+      }
+    }
+
+    // --- BRAIN: fixed 50ms decision tick (simulating a separate process
+    // that feeds back coordinates for the units to move to) ---
+    thinkTimer += dt;
+    while (thinkTimer >= DECISION_INTERVAL) {
+      think(collectSegments());
+      thinkTimer -= DECISION_INTERVAL;
+    }
+
+    // --- ENGINE: execute standing orders. The stun root is physical, so
+    // the engine enforces it here regardless of what the brain ordered.
+    if (blueCircle.alive && blueCircle.stunnedFor <= 0) {
+      const prevX = blueCircle.x, prevY = blueCircle.y;
+      moveToOrder(blueCircle, dt);
+      if (dt > 0) {
+        blueCircle.vx = (blueCircle.x - prevX) / dt;
+        blueCircle.vy = (blueCircle.y - prevY) / dt;
+      }
+    } else {
+      blueCircle.vx = blueCircle.vy = 0;
+    }
+    for (const h of hunters) {
+      if (h === yellowCircle && dragging) continue;
+      moveToOrder(h, dt);
+    }
+    moveToOrder(redCircle, dt);
+
+    render(blueTarget);
+
+    requestAnimationFrame(tick);
+  }
+
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>

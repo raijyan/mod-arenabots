@@ -1,0 +1,36 @@
+#
+# Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license: https://github.com/azerothcore/azerothcore-wotlk/blob/master/LICENSE-AGPL3
+#
+
+[worldserver]
+
+########################################
+# ArenaBots (ArenaBrain) configuration
+########################################
+#
+#    ArenaBots.Enable
+#        Description: Master switch for the ArenaBrain update loop.
+#        Default:     1 - Enabled
+#                     0 - Disabled
+#
+
+ArenaBots.Enable = 1
+
+#
+#    ArenaBots.Brain.TickMs
+#        Description: Brain think/order interval in milliseconds.
+#                     Orders are recomputed and re-issued every tick.
+#                     Clamped to 50-200.
+#        Default:     100
+#
+
+ArenaBots.Brain.TickMs = 100
+
+#
+# Dedicated log channel. Uncomment to route the "arenabots" logger to its
+# own file. NOTE: the trailing "w" mode TRUNCATES the file on every server
+# boot - capture logs before restarting, or switch to "a" to append.
+#
+# Appender.ArenaBots = 2,5,0,Arenabots.log,w
+# Logger.arenabots = 5,ArenaBots
+#

@@ -1,0 +1,84 @@
+/*
+ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license: https://github.com/azerothcore/azerothcore-wotlk/blob/master/LICENSE-AGPL3
+ */
+
+#ifndef MOD_ARENABOTS_ARENABRAIN_H
+#define MOD_ARENABOTS_ARENABRAIN_H
+
+#include "ObjectGuid.h"
+#include "Position.h"
+
+#include <unordered_map>
+
+class ChatHandler;
+class Player;
+
+/*
+ * ArenaBrain — one brain, many bodies (docs/arenabrain-design.md §3).
+ *
+ * The brain runs on a fixed tick and computes orders for every controlled
+ * bot centrally; bots do not negotiate. Orders crossing the brain/core
+ * boundary are idempotent absolute state (a coordinate to stand at, a cast
+ * to make), re-issued every tick, unconditionally — never deltas, never
+ * once-and-wait.
+ *
+ * Build order (design §5) — currently at gate 1, the AUTHORITY TEST: a bot
+ * must trace a clean circle via re-issued MovePoint while attacked, with the
+ * brain as sole MotionMaster writer, before ANY geometry work is permitted.
+ *
+ * The brain is a process-wide singleton for now; when match lifecycle
+ * arrives (`.arenabots enable` on arena entry), instancing per match — and
+ * possibly ticking from the map update instead of the world update — is the
+ * expected evolution.
+ */
+
+// Distinctive point-move id so brain-issued moves are identifiable in logs.
+constexpr uint32 ARENABRAIN_MOVE_ORDER_ID = 0xB071;
+
+struct BotOrder
+{
+    // Idempotent movement order: the absolute coordinate to hold or reach.
+    bool hasMove = false;
+    Position moveTo;
+
+    // Authority test (gate 1): orbit a fixed centre. The circle must be
+    // clean before any other movement logic is written.
+    bool orbiting = false;
+    Position orbitCentre;
+    float orbitRadius = 10.0f;
+    float orbitAngle = 0.0f;    // radians, advanced every brain tick
+    float orbitStep = 0.0f;     // radians per brain tick
+
+    uint32 ordersIssued = 0;
+};
+
+class ArenaBrain
+{
+public:
+    static ArenaBrain* instance();
+
+    void LoadConfig();
+    void Update(uint32 diff);
+
+    bool Enable(Player* bot, ChatHandler* handler);
+    bool Disable(ObjectGuid guid, ChatHandler* handler);
+    void StartOrbit(float radius, uint32 periodMs, ChatHandler* handler);
+    void StopOrbit(ChatHandler* handler);
+    void ReportStatus(ChatHandler* handler);
+
+    [[nodiscard]] bool IsControlled(ObjectGuid guid) const { return _roster.contains(guid); }
+
+private:
+    void Think();
+    void IssueOrders();
+    void LogReadBack(Player* bot, BotOrder const& order, char const* context, ChatHandler* handler = nullptr);
+
+    bool _enabled = true;
+    uint32 _tickMs = 100;
+    uint32 _timer = 0;
+    std::unordered_map<ObjectGuid, BotOrder> _roster;
+};
+
+#define sArenaBrain ArenaBrain::instance()
+
+#endif // MOD_ARENABOTS_ARENABRAIN_H
