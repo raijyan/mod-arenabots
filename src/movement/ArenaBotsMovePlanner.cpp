@@ -190,6 +190,20 @@ constexpr float CLOSER_FLIGHT_SEC = 0.75f;
 constexpr float INCUMBENT_BONUS_SEC = 0.3f;
 constexpr float INCUMBENT_RADIUS = 2.0f;
 
+// FINDING A24 — the fence phases in when the clock says MOVE. A19a's
+// travel-only crowding poisoned her position by ~4.5 the instant a scream
+// landed — victims are within 7y by definition, so "they're 0.5s away at
+// release" fired at the exact moment her spot was objectively safest (two
+// disabled, the third parked dead-opposite behind stone with a useless
+// armed Charge — fight-3-1784308768: every scream answered by a bolt off
+// the ring and a landed charge within ~1s). She re-plans every 50ms:
+// standing here NOW does not commit her to standing here AT RELEASE. A
+// CC'd enemy's crowd clock is max(travel-only, clock − reposition lead):
+// zero through the early fear, full force when the remaining clock is
+// about what a half-ring rotation costs — Mike's original deadline spec,
+// "where do I need to be BEFORE it ends", with the BEFORE finally priced.
+constexpr float REPOSITION_LEAD_SEC = 2.0f;
+
 // FINDING A22 — the CONTACT HINGE: A12 exempted the min enemy from
 // crowding, and nothing else priced imminent contact beyond its linear
 // time value — so "contact in 0.05s, no effort" scored EQUAL to "contact
@@ -726,10 +740,11 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
                     enemyTime = std::max(enemyTime, eTheta * enemyRing / std::max(enemy.runSpeed, 0.1f));
                 }
 
-                // A19a: she stands at the candidate AT release — a CC'd
-                // enemy's crowding time is travel-only.
-                float const crowdContribution =
-                    std::max(0.0f, CROWD_HORIZON_SEC - (enemyTime - ccdSec));
+                // A19a as amended by A24: where-not-to-stand is an
+                // at-release question, but the fence phases in only when
+                // the remaining clock leaves just enough time to leave.
+                float const crowdTime = std::max(enemyTime - ccdSec, ccdSec - REPOSITION_LEAD_SEC);
+                float const crowdContribution = std::max(0.0f, CROWD_HORIZON_SEC - crowdTime);
                 crowdSum += crowdContribution;
 
                 if (enemyTime < minChaserTime)
