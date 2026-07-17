@@ -344,7 +344,21 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
 
     AbilitySpec const& spec = *cand.spec;
     float const castSec = float(spec.info->CalcCastTime(bot)) / 1000.0f;
-    float const busySec = std::max(castSec, float(spec.gcdMs) / 1000.0f);
+
+    // Finding B11: melee pushback makes the REAL plant longer than the
+    // tooltip — price the extended window, not the optimistic one.
+    float pushSec = 0.0f;
+    if (castSec > 0.1f)
+    {
+        uint32 hitters = 0;
+        for (uint8 i = 0; i < snap.foeCount; ++i)
+            if (snap.foes[i].alive && snap.foes[i].ccSec <= 0.05f
+                && snap.foes[i].distToSelf <= PUSHBACK_CONTACT_YD)
+                ++hitters;
+        pushSec = PUSHBACK_PER_HIT_SEC * float(std::min(hitters, PUSHBACK_MAX_HITS));
+    }
+    float const plantSec = castSec + pushSec;
+    float const busySec = std::max(plantSec, float(spec.gcdMs) / 1000.0f);
 
     // Consequences through the real pipelines. Values are read against the
     // LIVE world (damage/heal numbers do not drift inside a 3s horizon);
@@ -376,15 +390,33 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
     float const healMid = (proj.healLo + proj.healHi) * 0.5f + proj.absorb;
     float const dmgMid = (proj.dmgLo + proj.dmgHi) * 0.5f * (1.0f + proj.critChance * 0.5f);
 
-    // 1. selfSurvival — delta TTD, urgency-hinged.
+    // 1. selfSurvival — delta TTD, urgency-hinged; and (finding B12) an
+    // ANTICIPATION credit when the HP bar is quiet but contact is not:
+    // shield before the hit, keep the hot rolling — creditable value
+    // only (overheal stays worthless), scaled by the stay-window clock.
     if (healMid > 0.0f && cand.foeIdx < 0)
     {
-        float const ttdBefore = snap.SelfTtdSec();
-        float const hpAfter = std::min(snap.selfMaxHp, snap.selfHp + healMid);
-        float const ttdAfter = snap.selfNetDps > 1.0f ? hpAfter / snap.selfNetDps : WorldSnapshot::BIG_TTD_SEC;
-        float const gained = std::min(ttdAfter - ttdBefore, 20.0f);
-        terms.selfSurvival += SurvivalUrgency(ttdBefore) * std::max(0.0f, gained);
-        snap.selfHp = hpAfter;
+        float const healOnly = (proj.healLo + proj.healHi) * 0.5f;
+        float const missing = std::max(0.0f, snap.selfMaxHp - snap.selfHp);
+        float const creditable = std::min(healOnly, missing) + proj.absorb;
+
+        if (snap.selfNetDps > 1.0f)
+        {
+            float const ttdBefore = snap.SelfTtdSec();
+            float const hpAfter = std::min(snap.selfMaxHp, snap.selfHp + healMid);
+            float const ttdAfter = hpAfter / snap.selfNetDps;
+            float const gained = std::min(ttdAfter - ttdBefore, 20.0f);
+            terms.selfSurvival += SurvivalUrgency(ttdBefore) * std::max(0.0f, gained);
+            snap.selfHp = hpAfter;
+        }
+        else if (creditable > 0.0f)
+        {
+            float const imminence = std::clamp(
+                1.0f - snap.stayWindowSec / ANTICIPATION_HORIZON_SEC, 0.0f, 1.0f);
+            terms.selfSurvival += creditable / std::max(snap.selfMaxHp, 1.0f)
+                * ANTICIPATION_VALUE_SEC * imminence;
+            snap.selfHp = std::min(snap.selfMaxHp, snap.selfHp + healOnly);
+        }
     }
 
     // 2. killProgress — kill fraction plus the burst-horizon hinge (A20:
@@ -459,27 +491,28 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
     // 5. interruptRisk — armed-and-able kick vs our visible hard cast,
     // priced as-if-fires (perfect info says he CAN; probability discounts
     // belong to the difficulty layer).
-    if (castSec > 0.1f)
+    if (plantSec > 0.1f && castSec > 0.1f)
     {
         for (uint8 i = 0; i < snap.foeCount; ++i)
         {
             WorldSnapshot::Foe const& foe = snap.foes[i];
-            if (!foe.alive || !foe.losToSelf || foe.kickReadySec >= castSec)
+            if (!foe.alive || !foe.losToSelf || foe.kickReadySec >= plantSec)
                 continue;
-            float const freeSec = std::max(0.0f, castSec - foe.ccSec);
+            float const freeSec = std::max(0.0f, plantSec - foe.ccSec);
             if (foe.distToSelf > KICK_REACH_YD + foe.runSpeed * freeSec)
                 continue;
-            terms.interruptRisk -= INTERRUPT_WASTE_WEIGHT * castSec
+            terms.interruptRisk -= INTERRUPT_WASTE_WEIGHT * plantSec
                 + INTERRUPT_LOCKOUT_WEIGHT * KICK_LOCKOUT_SEC;
             break;      // one landed kick is the catastrophe; don't stack
         }
     }
 
     // 6. positionDeficit — stationary seconds beyond the exported window,
-    // in movement's currency (the handshake).
+    // in movement's currency (the handshake). The PUSHED cast is the
+    // real plant (B11).
     if (castSec > 0.0f && !spec.usableMoving)
     {
-        float const over = std::max(0.0f, castSec + CAST_SAFETY_MARGIN_SEC - snap.stayWindowSec);
+        float const over = std::max(0.0f, plantSec + CAST_SAFETY_MARGIN_SEC - snap.stayWindowSec);
         terms.positionDeficit -= over * POSITION_DEFICIT_RATE;
     }
 
@@ -909,6 +942,12 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
     bool abortNow = false;
     if (casting && castRemainSec > 0.2f)
     {
+        // Finding B10 — the abort must be a FAIR fight: the incumbent is
+        // the completing cast PLUS its own follow-up slot, or every
+        // depth-2 challenger carries ~a whole slot of free value and
+        // nearly any started cast dies one tick in (run 5: four
+        // start/abort loops at 1.3s cadence, each cancel handing the
+        // dancing kicker a vanished target).
         float incumbent = 0.0f;
         TermBreakdown incTerms;
         if (AbilitySpec const* spec = SpecByResolved(*book, standing.castSpellId))
@@ -916,15 +955,33 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
             Cand cand;
             cand.kind = ActKind::CAST;
             cand.spec = spec;
-            cand.specIdx = 0;
+            cand.specIdx = uint32(spec - book->Specs().data());
             cand.target = bot->GetGUID();
             WorldSnapshot after = root;
             EvalAction(cand, after, bot, incTerms);
             float const totalSec = std::max(float(current->GetCastTime()) / 1000.0f, 0.1f);
-            float const remainFrac = castRemainSec / totalSec;
+            float const remainFrac = std::clamp(castRemainSec / totalSec, 0.0f, 1.0f);
             incTerms.positionDeficit *= remainFrac;
             incTerms.interruptRisk *= remainFrac;
             incumbent = Weighted(incTerms, weights);
+
+            if (searchDepth >= 2 && after.nowSec < PLAN_HORIZON_SEC)
+            {
+                std::vector<Cand> followups;
+                EnumerateCands(after, *book, bot, state, false, followups);
+                float bestFollow = 0.0f;
+                for (Cand const& follow : followups)
+                {
+                    if (projections >= MAX_PROJECTIONS)
+                        break;
+                    ++projections;
+                    WorldSnapshot followSnap = after;
+                    TermBreakdown followTerms;
+                    EvalAction(follow, followSnap, bot, followTerms);
+                    bestFollow = std::max(bestFollow, Weighted(followTerms, weights));
+                }
+                incumbent += bestFollow;
+            }
         }
 
         if (best.weighted > incumbent + ABORT_FRICTION_SEC)

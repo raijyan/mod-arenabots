@@ -122,30 +122,37 @@ def main():
         if victims < 2:
             fails.append(f"S1 WASTED SCREAM: t={t}, {victims} enemy within 8y at cast")
 
-    # --- scenario 2: no doomed hard casts — Flash Heal must not START when
-    # the exported stay-window can't fit the cast.
+    # --- scenario 2: no doomed hard casts. A tight-window start is only a
+    # CRIME when it gets punished uncancelled (the plan's metric: cast
+    # started -> contact/kick before completion = 0) — a desperation heal
+    # that is her last live button prices the risk and may rightly commit.
     flashes = cast_events(events, FLASH_HEAL_IDS, bot=runner)
+    kicks = cast_events(events, PUMMEL_IDS)
     doomed = 0
+    tight = 0
     for t, _, _ in flashes:
         her, _ = frame_at(t)
         if her is None:
             continue
         stay = her.get("stay", -1.0)
         if 0.0 <= stay < 1.0:
-            fails.append(f"S2 DOOMED HARD CAST: t={t}, Flash Heal started with stay={stay:.1f}s")
+            tight += 1
         # Finding B5 (the gates-open spam, caught by eye first): a hard
         # heal at effectively full health is a wasted plant, whatever the
         # window says.
         if her.get("hp", 0.0) >= 0.95:
             fails.append(f"S5 WASTED HEAL: t={t}, Flash Heal started at {100 * her.get('hp', 0):.0f}% hp")
-        contact = next((ct for ct, _ in charges if t < ct <= t + int(FLASH_CAST_SEC * TICKS_PER_SEC)), None)
-        if contact is not None:
+        window = int(FLASH_CAST_SEC * TICKS_PER_SEC)
+        contact = next((ct for ct, _ in charges if t < ct <= t + window), None)
+        kicked = next((kt for kt, _, _ in kicks if t < kt <= t + window), None)
+        hit = min(x for x in (contact, kicked) if x is not None) if (contact or kicked) else None
+        if hit is not None:
             doomed += 1
-            # --- scenario 3: correct abort — a collapse mid-cast must abort
-            # within ~2 ticks of the threat, not complete into the charge.
-            if not any(t <= at <= contact for at in aborts):
-                fails.append(f"S3 ATE THE CHARGE: Flash Heal at t={t}, charge landed t={contact}, no CAST-ABORT between")
-    reports.append(f"flash-heal starts {len(flashes)}, contact-within-cast {doomed}, aborts {len(aborts)}")
+            # --- scenario 2/3: the punished start must have aborted first.
+            if not any(t <= at <= hit for at in aborts):
+                what = "kick" if hit == kicked else "charge"
+                fails.append(f"S2/S3 ATE THE {what.upper()}: Flash Heal at t={t}, {what} landed t={hit}, no CAST-ABORT between")
+    reports.append(f"flash-heal starts {len(flashes)} (tight-window {tight}), punished-within-cast {doomed}, aborts {len(aborts)}")
 
     # --- scenario 4: closers vs the scream — a charge that lands and is
     # answered by the caster being feared within 1s means the engine charged

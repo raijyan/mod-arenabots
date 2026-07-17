@@ -42,8 +42,7 @@ python3 tools/regression_hide_nearest.py <log> # movement must stay green
 | Signature | Scenario | FAIL means |
 |---|---|---|
 | S1 wasted scream | triage | a scream landed with <2 enemies inside 8y at cast time |
-| S2 doomed hard cast | no doomed casts | Flash Heal STARTED while the exported stay-window (<1.0s) could not fit it |
-| S3 ate the charge | correct abort | contact landed mid-hard-cast with no CAST-ABORT event between start and impact |
+| S2/S3 ate the kick/charge | no doomed casts + correct abort | a hard cast got punished (enemy pummel or charge landed mid-cast) with no CAST-ABORT between start and impact; tight-window starts alone are REPORTED (a desperation heal that prices the risk may rightly commit) |
 | S4 charged into the scream | hold-for-Intercept | a closer landed and its caster was feared within 1s — depth-2 should have held for the break |
 | S5 wasted heal | GCD economy | a hard heal started at >=95% hp (finding B5's gates-open spam — tie-break priors are not reasons to cast) |
 

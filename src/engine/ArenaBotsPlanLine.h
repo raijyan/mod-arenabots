@@ -112,6 +112,21 @@ constexpr float PLAN_HORIZON_SEC = 3.0f;
 constexpr float SURVIVAL_URGENT_TTD_SEC = 10.0f;
 constexpr float SURVIVAL_RELAXED_TTD_SEC = 30.0f;
 
+// Finding B12: the survival term was purely REACTIVE (needed netDps > 0
+// — already bleeding), so she never pre-shielded into three converging
+// warriors and let Renew lapse until hurt. Sustain cast on a quiet HP
+// bar earns creditable-fraction x this, scaled by contact imminence
+// (the stay-window clock) — anticipation, hinged like everything else.
+constexpr float ANTICIPATION_VALUE_SEC = 6.0f;
+constexpr float ANTICIPATION_HORIZON_SEC = 5.0f;
+
+// Finding B11: melee pushback on hard casts — each contact hit adds
+// ~0.5s (two count). A 1.5s heal under two warriors is a 2.5s plant;
+// the deficit/interrupt windows must price the REAL plant.
+constexpr float PUSHBACK_PER_HIT_SEC = 0.5f;
+constexpr uint32 PUSHBACK_MAX_HITS = 2;
+constexpr float PUSHBACK_CONTACT_YD = 3.0f;
+
 // killProgress: a whole kill is worth this many score-seconds, plus a
 // gradient hinge as the focus' projected TTD crosses the burst horizon
 // (A20: gradient, never a binary execute flag).
