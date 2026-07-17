@@ -118,6 +118,11 @@ constexpr float SURVIVAL_RELAXED_TTD_SEC = 30.0f;
 constexpr float KILL_VALUE_SEC = 10.0f;
 constexpr float KILL_HINGE_TTD_SEC = 3.0f;
 
+// Finding B3: a hostile teleport's closing value = chase-seconds erased
+// (distance / victim run speed), capped — closers are how a melee makes
+// kill progress, not their impact damage.
+constexpr float CLOSER_VALUE_CAP_SEC = 4.0f;
+
 // ccDenial: CC-seconds are priced by the victim's threat-imminence clock
 // (fear the warrior 2s from contact >> one parked 40y off).
 constexpr float CC_IMMINENCE_HORIZON_SEC = 5.0f;

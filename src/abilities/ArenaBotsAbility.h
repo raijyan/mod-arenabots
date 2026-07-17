@@ -129,7 +129,15 @@ struct AbilitySpec
     float aoeRadiusYd = 0.0f;
     bool selfAnchoredAoE = false;
     bool hostile = false;
+
+    // Stance facts, mirrored from core CheckShapeshift (finding B1: DBC
+    // Stances is "usable in these forms", NOT "requires a form" — priest
+    // heals carry the Spirit-of-Redemption bit and are castable unshifted
+    // via ALLOW_WHILE_NOT_SHAPESHIFTED; treating the mask as a hard
+    // requirement silenced the entire priest book for a full match).
     uint32 requiredStanceMask = 0;      // SpellInfo::Stances
+    uint32 stancesNotMask = 0;          // SpellInfo::StancesNot (heals in shadowform, etc.)
+    bool allowUnshifted = false;        // SPELL_ATTR2_ALLOW_WHILE_NOT_SHAPESHIFTED
     bool allowWhileStunned = false;
     bool allowWhileFeared = false;
     bool allowWhileConfused = false;

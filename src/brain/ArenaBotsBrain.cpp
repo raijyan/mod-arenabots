@@ -240,6 +240,11 @@ bool ArenaBrain::Release(ObjectGuid guid, ChatHandler* handler)
 
     if (Player* bot = ObjectAccessor::FindPlayer(guid))
     {
+        // Drop the swing-loop's victim latch: Attack() state survives the
+        // handback otherwise, and resumed playerbots warriors finished off
+        // the resurrected runner AFTER the match (observed live) because
+        // the brain left them mid-attack.
+        bot->AttackStop();
         bot->GetMotionMaster()->Clear();
         bot->GetMotionMaster()->MoveIdle();
 

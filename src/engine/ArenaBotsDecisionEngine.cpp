@@ -223,7 +223,11 @@ void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* 
         if (snap.selfCcSec > 0.05f
             && !(spec.allowWhileStunned || spec.allowWhileFeared || spec.allowWhileConfused))
             continue;
-        if (spec.requiredStanceMask && !(spec.requiredStanceMask & snap.selfStanceMask))
+        if (!StanceAllows(spec, snap.selfStanceMask))
+            continue;
+        // Don't re-PREP a posture already standing (it burns the GCD for
+        // literally nothing — observed live, finding B2).
+        if (spec.grantsStanceMask && (spec.grantsStanceMask & snap.selfStanceMask))
             continue;
         if (spec.requiresOutOfCombat && bot->IsInCombat())
             continue;
@@ -458,6 +462,14 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
         snap.selfStanceMask = spec.grantsStanceMask;
     if (proj.distanceClosedYd > 0.0f && cand.foeIdx >= 0)
     {
+        // Finding B3: closing distance IS kill progress for a melee — the
+        // yards a teleport erases are chase-seconds the target no longer
+        // has, priced in the shared time currency (a landed closer must
+        // outbid the incumbent MOVE line, which it structurally could not
+        // while only its trivial impact damage counted).
+        terms.killProgress += std::min(
+            proj.distanceClosedYd / std::max(snap.foes[cand.foeIdx].runSpeed, 0.1f), CLOSER_VALUE_CAP_SEC);
+
         snap.selfX = proj.selfPosAfter.GetPositionX();
         snap.selfY = proj.selfPosAfter.GetPositionY();
         snap.foes[cand.foeIdx].distToSelf = 0.0f;
@@ -805,7 +817,39 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
         std::sort(beam.begin(), beam.end(), [](Node const& a, Node const& b) { return a.weighted > b.weighted; });
     }
 
-    Node const& best = beam.front();
+    // Finding B2 (A16 relearned by the engine): a PREP that burns a REAL
+    // cooldown is only emittable when its line's next slot is a cast it
+    // actually serves — Bloodrage at the gates scored +0.04 of pure
+    // kit-order prior and torched 60s of rage economy for nothing.
+    // Cooldown-less postures (stance camping) stand on their own.
+    auto emittable = [&](PlanLine const& line)
+    {
+        Action const& first = line.acts[0];
+        if (first.kind != ActKind::PREP)
+            return true;
+        AbilitySpec const* spec = SpecByResolved(*book, first.spellId);
+        if (!spec)
+            return false;
+        // GCD-scale "cooldowns" (stances carry a 1s category recovery)
+        // are free to camp; the rule guards REAL cooldowns (Bloodrage 60s).
+        if (std::max(spec->info->RecoveryTime, spec->info->CategoryRecoveryTime) <= 1500)
+            return true;
+        if (line.len < 2)
+            return false;
+        AbilitySpec const* served = SpecByResolved(*book, line.acts[1].spellId);
+        if (!served)
+            return false;
+        for (uint8 e = 0; e < spec->enableCount; ++e)
+            if (&book->Specs()[spec->enables[e]] == served)
+                return true;
+        return false;
+    };
+
+    uint32 bestIdx = 0;
+    while (bestIdx < beam.size() && !emittable(beam[bestIdx].line))
+        ++bestIdx;
+    bool const noneEmittable = bestIdx >= beam.size();
+    Node const& best = beam[noneEmittable ? 0 : bestIdx];
 
     if (explain)
         for (Node const& node : beam)
@@ -864,7 +908,9 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
     standing.busyUntilMs = first.kind == ActKind::MOVE || first.kind == ActKind::HOLD
         ? nowMs + uint32(first.durSec * 1000.0f)
         : 0;
-    if (first.kind == ActKind::CAST || first.kind == ActKind::PREP)
+    if (noneEmittable)
+        standing.busyUntilMs = nowMs + 500;     // pace re-searches while nothing is emittable
+    if (!noneEmittable && (first.kind == ActKind::CAST || first.kind == ActKind::PREP))
     {
         out.active = true;
         out.spellId = first.spellId;

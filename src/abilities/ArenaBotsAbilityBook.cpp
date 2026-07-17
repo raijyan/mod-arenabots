@@ -171,6 +171,8 @@ void AbilityBook::Build(Player* owner, std::span<AbilityDecl const> decls)
         spec.hostile = !info->IsPositive();
         spec.selfAnchoredAoE = spec.aoeRadiusYd > 0.0f && spec.hostile && !info->NeedsExplicitUnitTarget();
         spec.requiredStanceMask = info->Stances;
+        spec.stancesNotMask = info->StancesNot;
+        spec.allowUnshifted = info->HasAttribute(SPELL_ATTR2_ALLOW_WHILE_NOT_SHAPESHIFTED);
         spec.allowWhileStunned = info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_STUNNED)
             || (decl.semantics & SEM_ALLOW_WHILE_STUNNED);
         spec.allowWhileFeared = info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_FLEEING)
@@ -277,18 +279,33 @@ char const* CheckT1(AbilitySpec const& spec, Player* self)
     // Stance LAST, deliberately: a "stance" verdict guarantees everything
     // else passes, which is exactly what the posture entries' served-
     // sibling checks need ("only the dance stands between us and firing").
-    if (spec.requiredStanceMask)
-    {
-        ShapeshiftForm const form = self->GetShapeshiftForm();
-        uint32 const formMask = form ? 1u << (form - 1) : 0;
-        if (!(spec.requiredStanceMask & formMask))
-            return "stance";
-    }
+    // Ask the server (finding B1): core CheckShapeshift is the authority —
+    // DBC Stances means "usable in these forms", NOT "requires a form"
+    // (priest heals carry Spirit-of-Redemption/shadow bits and cast fine
+    // unshifted; the naive mask check silenced the whole priest book).
+    if (spec.info->CheckShapeshift(self->GetShapeshiftForm()) != SPELL_CAST_OK)
+        return "stance";
 
     // No GCD verdict here: the GCD is a CLOCK (Clocks.readyInMs), not a
     // validity fact — the executor idempotently retries through it and
     // the engine prices it, exactly as the hand conditions always did.
     return nullptr;
+}
+
+// The snapshot-land mirror of core CheckShapeshift (finding B1) — pure
+// mask arithmetic for PROJECTED forms (a PREP stance in slot 1 makes the
+// served spell legal in slot 2); live checks use CheckT1 above.
+bool StanceAllows(AbilitySpec const& spec, uint32 formMask)
+{
+    if (formMask & spec.stancesNotMask)
+        return false;
+    if (!spec.requiredStanceMask)
+        return true;
+    if (formMask & spec.requiredStanceMask)
+        return true;
+    // Unshifted casting of a form-listed spell (priest heals): allowed
+    // outside shapeshift, never in a DIFFERENT shapeshift.
+    return spec.allowUnshifted && formMask == 0;
 }
 
 char const* CheckT2(AbilitySpec const& spec, Player* self, Unit* target, Perception const& truth)

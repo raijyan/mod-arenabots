@@ -69,6 +69,11 @@ char const* CheckT2(AbilitySpec const& spec, Player* self, Unit* target, Percept
 // target may be nullptr; self-casts pass self as target.
 char const* CheckAuraGates(AbilitySpec const& spec, Player* self, Unit* target);
 
+// The snapshot-land mirror of core CheckShapeshift (finding B1) — pure
+// mask arithmetic for projected forms; live checks go through CheckT1's
+// info->CheckShapeshift instead.
+bool StanceAllows(AbilitySpec const& spec, uint32 formMask);
+
 // Pure clock arithmetic — safe every tick, no allocation. target may be
 // nullptr (self-casts / no DR read); distYd feeds travel time.
 Clocks QueryClocks(AbilitySpec const& spec, Player* self, Unit* target, float distYd);
