@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 namespace Arenabots
@@ -81,6 +82,34 @@ void ArenaBrain::Think()
         Player* bot = ObjectAccessor::FindPlayer(guid);
         if (!bot || !bot->IsInWorld())
             continue;
+
+        // A drill against a HUMAN runner registers no bot runners, so KILL
+        // directives arrive with an empty focus (three warriors idling in
+        // the doorway) — and a focus can die mid-match. Resolve to the
+        // nearest live opponent; TeamPlay owns real focus selection at
+        // gate 5. Movement, the closer kit and the swing loop all read
+        // this one field.
+        if (state.directive.objective == Objective::KILL)
+        {
+            UnitTrack const* focus = state.directive.focus.IsEmpty()
+                ? nullptr
+                : _perception.Track(state.directive.focus);
+            if (!focus || !focus->alive || focus->team == state.team)
+            {
+                float best = std::numeric_limits<float>::max();
+                for (UnitTrack const& enemy : _perception.OpponentsOf(state.team))
+                {
+                    if (!enemy.alive)
+                        continue;
+                    float const d = bot->GetExactDist2d(&enemy.pos);
+                    if (d < best)
+                    {
+                        best = d;
+                        state.directive.focus = enemy.guid;
+                    }
+                }
+            }
+        }
 
         // Gate-1 regression drill: the orbit carrot overrides the planner.
         if (state.order.orbiting)
