@@ -17,14 +17,34 @@ namespace Arenabots
 
 void CastExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
 {
+    // GATE 5.5 abort: ONE-SHOT, consumed here — never re-verified, or the
+    // idempotent re-check would re-interrupt the replacement cast.
+    if (order.cast.abortCurrent)
+    {
+        if (bot->HasUnitState(UNIT_STATE_CASTING))
+            bot->InterruptNonMeleeSpells(false);
+        order.cast.abortCurrent = false;
+    }
+
     if (!order.cast.active)
         return;
 
-    // Busy or CC'd: the order stands and is re-verified next tick. Entries
-    // flagged KIT_ALLOW_WHILE_STUNNED get their lost-control bypass at
-    // gate 5 — nothing in the current kits needs it.
-    if (bot->HasUnitState(UNIT_STATE_CASTING) || bot->HasUnitState(UNIT_STATE_LOST_CONTROL))
+    if (bot->HasUnitState(UNIT_STATE_CASTING))
         return;
+
+    // Per-spell lost-control gate (finding 135 generalised): ALLOW_WHILE_*
+    // spells pass exactly the states they are flagged for; everything else
+    // stands and is re-verified next tick.
+    if (bot->HasUnitState(UNIT_STATE_LOST_CONTROL))
+    {
+        SpellInfo const* info = sSpellMgr->GetSpellInfo(order.cast.spellId);
+        bool const allowed = info
+            && (!bot->HasUnitState(UNIT_STATE_STUNNED) || info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_STUNNED))
+            && (!bot->HasUnitState(UNIT_STATE_FLEEING) || info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_FLEEING))
+            && (!bot->HasUnitState(UNIT_STATE_CONFUSED) || info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_CONFUSED));
+        if (!allowed)
+            return;
+    }
 
     Unit* target = order.cast.target == bot->GetGUID()
         ? bot

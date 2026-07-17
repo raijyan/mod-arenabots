@@ -27,6 +27,18 @@ ArenaBots.Enable = 1
 ArenaBots.Brain.TickMs = 100
 
 #
+#    ArenaBots.Engine.SearchDepth
+#        Description: Casting decision engine look-ahead (gate 5).
+#                     0 - reactive kit priority walk (ablation baseline)
+#                     1 - utility scoring, no look-ahead
+#                     2 - act + one follow-up over ~3s (default)
+#                     3 - depth-3 (rogue combo chains; compiled in)
+#        Default:     2
+#
+
+ArenaBots.Engine.SearchDepth = 2
+
+#
 # Difficulty (GATE 6 — not read yet). The brain always computes its perfect
 # game; these knobs degrade what it may see and do, at exactly two choke
 # points (see src/difficulty/). Planned keys:

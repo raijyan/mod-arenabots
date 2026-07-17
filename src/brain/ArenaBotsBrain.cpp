@@ -168,6 +168,13 @@ BotTickRecord ArenaBrain::MakeRecord(Player* bot, BotState const& state)
     if (UnitTrack const* self = _perception.Track(bot->GetGUID()))
         rec.ttdSec = self->ttdSec;
 
+    rec.planFirstSpell = state.plan.firstSpell;
+    rec.planSecondSpell = state.plan.secondSpell;
+    rec.planScore = state.plan.score;
+    rec.planAgeTicks = state.plan.ageTicks;
+    rec.stayWindowSec = state.budget.computedMs ? state.budget.stayWindowSec : -1.0f;
+    rec.castBidHoldSec = state.castBid.active ? state.castBid.holdSec : 0.0f;
+
     for (UnitTrack const& enemy : _perception.OpponentsOf(state.team))
     {
         if (!enemy.alive)

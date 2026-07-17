@@ -139,6 +139,17 @@ struct BotOrder
     uint32 reasserts = 0;       // authority violations observed and repaired
 };
 
+// GATE 5.5 — what the engine last decided, surfaced for the fight log's
+// per-tick columns (flap diagnosis = planAgeTicks, the same idiom that
+// caught movement's stutter-in-place).
+struct PlanTelemetry
+{
+    uint32 firstSpell = 0;
+    uint32 secondSpell = 0;
+    float score = 0.0f;
+    uint32 ageTicks = 0;
+};
+
 struct BotState
 {
     Directive directive;
@@ -148,6 +159,7 @@ struct BotState
     // GATE 5.4 handshake state (see MoveBudget/CastBid above).
     MoveBudget budget;
     CastBid castBid;
+    PlanTelemetry plan;
 };
 
 using Roster = std::unordered_map<ObjectGuid, BotState>;

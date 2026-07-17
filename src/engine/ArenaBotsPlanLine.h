@@ -1,0 +1,160 @@
+/*
+ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license: https://github.com/azerothcore/azerothcore-wotlk/blob/master/LICENSE-AGPL3
+ */
+
+#ifndef MOD_ARENABOTS_ARENABOTSPLANLINE_H
+#define MOD_ARENABOTS_ARENABOTSPLANLINE_H
+
+/*
+ * GATE 5.5 — the plan-line: a short action sequence the decision engine
+ * searches over (depth 2 in v1: act-now + one follow-up over ~3s; depth 3
+ * compiled in for the rogue upgrade — the beam just stops at the config's
+ * searchDepth). Every action kind is first-class and scored; none is a
+ * fallback:
+ *
+ *   CAST — instant or cast-time.
+ *   PREP — a cast whose value is entirely what it unlocks in a LATER slot
+ *          (stance dance, Bloodrage). Worthless at depth 1 — this is WHY
+ *          depth >= 2 is mandatory.
+ *   HOLD — a deliberately empty GCD waiting on a NAMED clock. Per A21/A22
+ *          the clock is REQUIRED — a HOLD with no clock is a magnet.
+ *   MOVE — yield the slot to movement ("I only have time for X then I
+ *          need to move" is the line [X, MOVE]).
+ *
+ * The terminal score is a CLOSED registry of eight terms in the shared
+ * score-seconds currency, every future-facing one clock-scaled — the
+ * A20/A21/A22 movement lessons applied to casting.
+ */
+
+#include "ObjectGuid.h"
+
+#include <array>
+
+namespace Arenabots
+{
+
+enum class ActKind : uint8
+{
+    CAST,
+    PREP,
+    HOLD,
+    MOVE
+};
+
+// Named clocks a HOLD can wait on (the required field).
+enum HoldClock : uint32
+{
+    HOLD_NONE = 0,
+    HOLD_SPELL_READY,       // own button's cooldown/resource clock
+    HOLD_ENEMY_CC_BREAK,    // fear-break window (the hold-Charge play)
+    HOLD_DR_RESET
+};
+
+struct Action
+{
+    ActKind kind = ActKind::MOVE;
+    uint32 spellId = 0;
+    ObjectGuid target;
+    float startSec = 0.0f;
+    float durSec = 0.0f;
+    uint32 holdClockTag = HOLD_NONE;
+};
+
+// The closed registry of eight terms (§B3 of the plan) — logged
+// individually so every decision explains itself in PLAN lines.
+struct TermBreakdown
+{
+    float selfSurvival = 0.0f;
+    float killProgress = 0.0f;
+    float ccDenial = 0.0f;
+    float resourceCost = 0.0f;
+    float interruptRisk = 0.0f;
+    float positionDeficit = 0.0f;
+    float incumbency = 0.0f;
+    float holdPayoff = 0.0f;
+
+    [[nodiscard]] float Total() const
+    {
+        return selfSurvival + killProgress + ccDenial + resourceCost
+            + interruptRisk + positionDeficit + incumbency + holdPayoff;
+    }
+
+    void Add(TermBreakdown const& other)
+    {
+        selfSurvival += other.selfSurvival;
+        killProgress += other.killProgress;
+        ccDenial += other.ccDenial;
+        resourceCost += other.resourceCost;
+        interruptRisk += other.interruptRisk;
+        positionDeficit += other.positionDeficit;
+        incumbency += other.incumbency;
+        holdPayoff += other.holdPayoff;
+    }
+};
+
+struct PlanLine
+{
+    static constexpr uint8 MAX_DEPTH = 3;   // v1 searches 2
+
+    std::array<Action, MAX_DEPTH> acts{};
+    uint8 len = 0;
+    float score = 0.0f;
+    TermBreakdown terms;
+};
+
+// ---- engine tuning: horizons, hinges and weights (score-seconds) ----
+
+constexpr float PLAN_HORIZON_SEC = 3.0f;
+
+// selfSurvival urgency hinge (A21: flat "healing good" is a magnet;
+// A22: linear-everywhere freezes the gradient): full weight while
+// TTD < URGENT, decaying to zero at RELAXED.
+constexpr float SURVIVAL_URGENT_TTD_SEC = 10.0f;
+constexpr float SURVIVAL_RELAXED_TTD_SEC = 30.0f;
+
+// killProgress: a whole kill is worth this many score-seconds, plus a
+// gradient hinge as the focus' projected TTD crosses the burst horizon
+// (A20: gradient, never a binary execute flag).
+constexpr float KILL_VALUE_SEC = 10.0f;
+constexpr float KILL_HINGE_TTD_SEC = 3.0f;
+
+// ccDenial: CC-seconds are priced by the victim's threat-imminence clock
+// (fear the warrior 2s from contact >> one parked 40y off).
+constexpr float CC_IMMINENCE_HORIZON_SEC = 5.0f;
+constexpr float CC_IMMINENCE_FLOOR = 0.2f;
+
+// resourceCost: spend x scarcity (hinged on the pool fraction left).
+constexpr float RESOURCE_SCARCITY_WEIGHT = 2.0f;
+
+// interruptRisk: armed-and-able kick vs our visible hard cast is priced
+// as-if-fires (perfect info says he CAN; probability discounts belong to
+// the difficulty layer). Wasted-cast + lockout-window fractions.
+constexpr float INTERRUPT_WASTE_WEIGHT = 0.5f;
+constexpr float INTERRUPT_LOCKOUT_WEIGHT = 0.5f;
+constexpr float KICK_REACH_YD = 8.0f;
+
+// positionDeficit / MOVE: what movement's currency pays and earns.
+constexpr float MOVE_GAIN_WEIGHT = 0.5f;
+
+// incumbency: previous tick's first action holds ties (A19b).
+constexpr float INCUMBENT_LINE_BONUS_SEC = 0.3f;
+
+// holdPayoff: idling a GCD is not free — the clock's unlock must beat it.
+constexpr float HOLD_IDLE_RATE = 0.1f;
+
+// Mid-cast abort friction: the alternative must beat the incumbent
+// completion by this much (score-seconds) before we eat the cancel.
+constexpr float ABORT_FRICTION_SEC = 0.75f;
+
+// Beam shape: exhaustive at depth 1, expand top B, keep best successor
+// per parent, hard projection cap per search.
+constexpr uint8 BEAM_WIDTH = 4;
+constexpr uint8 MAX_PROJECTIONS = 40;
+
+// Kit-order tie-break prior: earlier entries in the class priority table
+// win exact ties (the migrated list's residual authority).
+constexpr float KIT_ORDER_PRIOR_SEC = 0.01f;
+
+} // namespace Arenabots
+
+#endif // MOD_ARENABOTS_ARENABOTSPLANLINE_H

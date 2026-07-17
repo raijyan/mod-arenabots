@@ -1,0 +1,963 @@
+/*
+ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license: https://github.com/azerothcore/azerothcore-wotlk/blob/master/LICENSE-AGPL3
+ */
+
+#include "ArenaBotsDecisionEngine.h"
+
+#include "ArenaBotsAbilityBook.h"
+#include "ArenaBotsFightLog.h"
+#include "ArenaBotsKit.h"
+#include "ArenaBotsPerception.h"
+#include "ArenaBotsScoreUnits.h"
+#include "ArenaBotsWorldSnapshot.h"
+#include "CharmInfo.h"
+#include "Log.h"
+#include "ObjectAccessor.h"
+#include "Player.h"
+#include "Spell.h"
+#include "SpellInfo.h"
+#include "StringFormat.h"
+#include "Timer.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+namespace Arenabots
+{
+
+namespace
+{
+// Snapshot-land range slack standing in for the live combat-reach mirror
+// (the true EffectiveMin/MaxRange runs on Units; projected positions get
+// the typical player reach sum).
+constexpr float SNAP_REACH_YD = 2.5f;
+
+// Engine-side latency margin inside a PBAoE radius (the kit policy's
+// "target a little inside it" — chasers move during the order's flight).
+constexpr float PBAOE_MARGIN_YD = 1.0f;
+
+// A slot opens "about now" within this much clock.
+constexpr float SLOT_SLACK_SEC = 0.25f;
+
+// Full-search triggers (two-speed). The invalidation set doubles as the
+// abort-trigger set: a score collapse IS one of these events firing.
+constexpr uint32 DECIDE_EDGE_MS = 200;
+constexpr float HP_SHOCK_FRAC = 0.15f;
+constexpr uint32 STANDING_MAX_AGE_MS = 2000;
+
+// 3.3.5 school-lockout kicks; per-spell refinement on demand.
+constexpr float KICK_LOCKOUT_SEC = 4.0f;
+
+std::unordered_set<ObjectGuid>& ExplainRequests()
+{
+    static std::unordered_set<ObjectGuid> requests;
+    return requests;
+}
+
+int64 NowUs()
+{
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// Directive-as-weights: the term vector is the ONLY thing an objective
+// changes — never the search (§B3; the future team layer plugs in here).
+struct TermWeights
+{
+    float surv = 1.0f;
+    float kill = 1.0f;
+    float cc = 1.0f;
+    float res = 1.0f;
+    float irisk = 1.0f;
+    float pos = 1.0f;
+    float inc = 1.0f;
+    float hold = 1.0f;
+};
+
+TermWeights WeightsFor(Objective objective)
+{
+    TermWeights w;
+    switch (objective)
+    {
+        case Objective::KILL:
+            w.kill = 2.0f;
+            break;
+        case Objective::PEEL:
+            w.cc = 2.0f;
+            break;
+        case Objective::ESCAPE:
+            w.surv = 2.5f;
+            break;
+        case Objective::HIDE:
+            w.surv = 2.0f;
+            w.cc = 1.5f;
+            break;
+        default:
+            break;
+    }
+    return w;
+}
+
+float Weighted(TermBreakdown const& t, TermWeights const& w)
+{
+    return t.selfSurvival * w.surv + t.killProgress * w.kill + t.ccDenial * w.cc
+        + t.resourceCost * w.res + t.interruptRisk * w.irisk + t.positionDeficit * w.pos
+        + t.incumbency * w.inc + t.holdPayoff * w.hold;
+}
+
+// A21/A22 for casting: healing is urgent below the horizon, near-worthless
+// when safe — and the hinge keeps a gradient everywhere.
+float SurvivalUrgency(float ttdSec)
+{
+    if (ttdSec <= SURVIVAL_URGENT_TTD_SEC)
+        return 1.0f;
+    return std::clamp((SURVIVAL_RELAXED_TTD_SEC - ttdSec)
+        / (SURVIVAL_RELAXED_TTD_SEC - SURVIVAL_URGENT_TTD_SEC), 0.0f, 1.0f);
+}
+
+float ThreatImminence(WorldSnapshot::Foe const& foe)
+{
+    float const contactSec = foe.distToSelf / std::max(foe.runSpeed, 0.1f) + foe.ccSec;
+    return std::clamp(1.0f - contactSec / CC_IMMINENCE_HORIZON_SEC, CC_IMMINENCE_FLOOR, 1.0f);
+}
+
+AbilitySpec const* SpecByResolved(AbilityBook const& book, uint32 spellId)
+{
+    for (AbilitySpec const& spec : book.Specs())
+        if (spec.spellId == spellId)
+            return &spec;
+    return nullptr;
+}
+
+bool IsStationaryCast(AbilitySpec const& spec, Player* bot, float& castSecOut)
+{
+    castSecOut = float(spec.info->CalcCastTime(bot)) / 1000.0f;
+    return castSecOut > 0.0f && !spec.usableMoving;
+}
+
+// Cheap-tick bid upkeep: while a stationary cast order stands, movement
+// must keep seeing the bid (it re-plans every tick even when we don't).
+void KeepBidAlive(AbilityBook const& book, Player* bot, CastOrder const& order, CastBid& bid,
+    float lastValueSec)
+{
+    if (!order.active)
+        return;
+    AbilitySpec const* spec = SpecByResolved(book, order.spellId);
+    if (!spec)
+        return;
+    float castSec = 0.0f;
+    if (!IsStationaryCast(*spec, bot, castSec))
+        return;
+    bid.active = true;
+    bid.holdSec = castSec + CAST_SAFETY_MARGIN_SEC;
+    bid.valueSec = std::max(lastValueSec, 0.05f);
+    bid.spellId = order.spellId;
+}
+
+struct Cand
+{
+    ActKind kind = ActKind::MOVE;
+    AbilitySpec const* spec = nullptr;
+    uint32 specIdx = 0;
+    ObjectGuid target;
+    int8 foeIdx = -1;           // >= 0: snapshot foe; -1: self
+    float waitSec = 0.0f;       // HOLD
+    uint32 holdTag = HOLD_NONE;
+};
+
+struct Node
+{
+    PlanLine line;
+    WorldSnapshot snap;         // state AFTER the line so far
+    float weighted = 0.0f;
+};
+
+int8 FocusFoeIdx(WorldSnapshot const& snap, ObjectGuid focus)
+{
+    int8 nearest = -1;
+    float nearestDist = 1e9f;
+    for (uint8 i = 0; i < snap.foeCount; ++i)
+    {
+        if (!snap.foes[i].alive)
+            continue;
+        if (snap.foes[i].guid == focus)
+            return int8(i);
+        if (snap.foes[i].distToSelf < nearestDist)
+        {
+            nearestDist = snap.foes[i].distToSelf;
+            nearest = int8(i);
+        }
+    }
+    return nearest;
+}
+
+uint32 PbaoeVictimCount(WorldSnapshot const& snap, AbilitySpec const& spec)
+{
+    uint32 victims = 0;
+    for (uint8 i = 0; i < snap.foeCount; ++i)
+        if (snap.foes[i].alive && snap.foes[i].losToSelf
+            && snap.foes[i].distToSelf <= spec.aoeRadiusYd - PBAOE_MARGIN_YD)
+            ++victims;
+    return victims;
+}
+
+// Candidate enumeration ON A SNAPSHOT — slot-2 runs on the advanced state,
+// which is how PREP earns its keep (the stance/rage the slot-1 cast set up
+// is simply true there).
+void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* bot,
+    BotState const& state, bool firstSlot, std::vector<Cand>& out)
+{
+    out.clear();
+    out.push_back(Cand{});      // MOVE is always on the menu
+
+    std::span<AbilitySpec const> const specs = book.Specs();
+    for (uint32 i = 0; i < specs.size() && i < WorldSnapshot::MAX_SPECS; ++i)
+    {
+        AbilitySpec const& spec = specs[i];
+
+        // Control gate vs the snapshot's own clock (per ALLOW_WHILE_*).
+        if (snap.selfCcSec > 0.05f
+            && !(spec.allowWhileStunned || spec.allowWhileFeared || spec.allowWhileConfused))
+            continue;
+        if (spec.requiredStanceMask && !(spec.requiredStanceMask & snap.selfStanceMask))
+            continue;
+        if (spec.requiresOutOfCombat && bot->IsInCombat())
+            continue;
+        if (spec.powerCost && spec.powerType == Powers(bot->getPowerType())
+            && int32(spec.powerCost) > snap.selfPower)
+            continue;
+
+        // DBC aura gates (Weakened Soul on PW:Shield) + don't refresh a
+        // standing beneficial aura inside the horizon. Hostile targets'
+        // aura gates are the oracle's job at emission (their Unit isn't
+        // resolved here).
+        if (CheckAuraGates(spec, bot, spec.hostile ? nullptr : bot))
+            continue;
+        if (!spec.hostile && spec.info->GetMaxDuration() > 0 && bot->HasAura(spec.spellId))
+            continue;
+
+        float const readySec = snap.specReadySec[i];
+        bool const now = readySec <= SLOT_SLACK_SEC;
+        bool const soon = readySec + snap.nowSec <= PLAN_HORIZON_SEC;
+
+        Cand cand;
+        cand.spec = &spec;
+        cand.specIdx = i;
+
+        if (spec.hostile && !spec.selfAnchoredAoE)
+        {
+            int8 const foeIdx = FocusFoeIdx(snap, state.directive.focus);
+            if (foeIdx < 0)
+                continue;
+            WorldSnapshot::Foe const& foe = snap.foes[foeIdx];
+
+            float const minR = spec.minRangeYd > 0.0f ? spec.minRangeYd + SNAP_REACH_YD : 0.0f;
+            float const maxR = spec.maxRangeYd > 0.0f ? spec.maxRangeYd + SNAP_REACH_YD
+                : KICK_REACH_YD;    // melee-range spells
+            if (foe.distToSelf < minR || foe.distToSelf > maxR || !foe.losToSelf)
+                continue;
+
+            cand.target = foe.guid;
+            cand.foeIdx = foeIdx;
+        }
+        else if (spec.selfAnchoredAoE)
+        {
+            if (!PbaoeVictimCount(snap, spec))
+                continue;
+            cand.target = bot->GetGUID();
+        }
+        else
+            cand.target = bot->GetGUID();
+
+        if (now)
+        {
+            cand.kind = spec.HasKind(EffectKind::Posture) || spec.HasKind(EffectKind::Resource)
+                ? ActKind::PREP
+                : ActKind::CAST;
+            out.push_back(cand);
+        }
+        else if (soon && firstSlot)
+        {
+            // The button unlocks within the horizon: waiting for it is a
+            // legitimate first slot (named clock: its own readiness).
+            cand.kind = ActKind::HOLD;
+            cand.waitSec = readySec;
+            cand.holdTag = HOLD_SPELL_READY;
+            out.push_back(cand);
+        }
+    }
+
+    // HOLD(fear-break): the hold-Charge play — wait out the shortest live
+    // enemy CC inside the horizon, then the follow-up slot acts (A18's
+    // closer window read from the other side of the table).
+    if (firstSlot)
+    {
+        float bestBreak = 1e9f;
+        for (uint8 i = 0; i < snap.foeCount; ++i)
+            if (snap.foes[i].alive && snap.foes[i].ccSec > SLOT_SLACK_SEC)
+                bestBreak = std::min(bestBreak, snap.foes[i].ccSec);
+        if (bestBreak > SLOT_SLACK_SEC && bestBreak <= PLAN_HORIZON_SEC)
+        {
+            Cand cand;
+            cand.kind = ActKind::HOLD;
+            cand.waitSec = bestBreak;
+            cand.holdTag = HOLD_ENEMY_CC_BREAK;
+            out.push_back(cand);
+        }
+    }
+}
+
+// Evaluate ONE action on `snap`, advancing it in place and accumulating
+// the action's term contributions. Returns the action's duration.
+float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdown& terms)
+{
+    if (cand.kind == ActKind::MOVE)
+    {
+        // Yield the slot to movement: earn what repositioning buys.
+        terms.positionDeficit += snap.repositionGainSec * MOVE_GAIN_WEIGHT;
+        float const dur = 1.5f;
+        snap.stayWindowSec += snap.repositionGainSec;
+        snap.repositionGainSec = 0.0f;
+        snap.Advance(dur);
+        return dur;
+    }
+
+    if (cand.kind == ActKind::HOLD)
+    {
+        terms.holdPayoff -= HOLD_IDLE_RATE * cand.waitSec;
+        snap.Advance(cand.waitSec);
+        return cand.waitSec;
+    }
+
+    AbilitySpec const& spec = *cand.spec;
+    float const castSec = float(spec.info->CalcCastTime(bot)) / 1000.0f;
+    float const busySec = std::max(castSec, float(spec.gcdMs) / 1000.0f);
+
+    // Consequences through the real pipelines. Values are read against the
+    // LIVE world (damage/heal numbers do not drift inside a 3s horizon);
+    // the snapshot supplies every clock.
+    Unit* targetUnit = cand.foeIdx >= 0 ? ObjectAccessor::FindPlayer(cand.target) : bot;
+    Projection const proj = targetUnit ? Project(spec, bot, targetUnit) : Projection{};
+    if (proj.veto)
+    {
+        terms.resourceCost -= 0.5f;     // dead lane: keep it out of the argmax
+        snap.Advance(busySec);
+        return busySec;
+    }
+
+    float const healMid = (proj.healLo + proj.healHi) * 0.5f + proj.absorb;
+    float const dmgMid = (proj.dmgLo + proj.dmgHi) * 0.5f * (1.0f + proj.critChance * 0.5f);
+
+    // 1. selfSurvival — delta TTD, urgency-hinged.
+    if (healMid > 0.0f && cand.foeIdx < 0)
+    {
+        float const ttdBefore = snap.SelfTtdSec();
+        float const hpAfter = std::min(snap.selfMaxHp, snap.selfHp + healMid);
+        float const ttdAfter = snap.selfNetDps > 1.0f ? hpAfter / snap.selfNetDps : WorldSnapshot::BIG_TTD_SEC;
+        float const gained = std::min(ttdAfter - ttdBefore, 20.0f);
+        terms.selfSurvival += SurvivalUrgency(ttdBefore) * std::max(0.0f, gained);
+        snap.selfHp = hpAfter;
+    }
+
+    // 2. killProgress — kill fraction plus the burst-horizon hinge (A20:
+    // a gradient, never a binary execute flag).
+    if (dmgMid > 0.0f && cand.foeIdx >= 0)
+    {
+        WorldSnapshot::Foe& foe = snap.foes[cand.foeIdx];
+        float const frac = std::min(dmgMid / std::max(foe.hp, 1.0f), 1.0f);
+        terms.killProgress += frac * KILL_VALUE_SEC;
+        foe.hp = std::max(0.0f, foe.hp - dmgMid);
+        if (foe.hp <= 0.0f)
+            foe.alive = false;
+        else
+        {
+            float const foeTtd = snap.FoeTtdSec(foe);
+            if (foeTtd < KILL_HINGE_TTD_SEC)
+                terms.killProgress += KILL_HINGE_TTD_SEC - foeTtd;
+        }
+    }
+
+    // 3. ccDenial — CC-seconds x victim threat imminence (DR-efficiency
+    // arrives free via the projection's adjusted duration).
+    if (proj.ccAppliedMs > 0)
+    {
+        float const ccSec = float(proj.ccAppliedMs) / 1000.0f;
+        if (spec.selfAnchoredAoE)
+        {
+            for (uint8 i = 0; i < snap.foeCount; ++i)
+            {
+                WorldSnapshot::Foe& foe = snap.foes[i];
+                if (!foe.alive || !foe.losToSelf
+                    || foe.distToSelf > spec.aoeRadiusYd - PBAOE_MARGIN_YD)
+                    continue;
+                terms.ccDenial += ccSec * ThreatImminence(foe);
+                foe.ccSec = std::max(foe.ccSec, ccSec);
+            }
+        }
+        else if (cand.foeIdx >= 0)
+        {
+            WorldSnapshot::Foe& foe = snap.foes[cand.foeIdx];
+            terms.ccDenial += ccSec * ThreatImminence(foe);
+            foe.ccSec = std::max(foe.ccSec, ccSec);
+        }
+    }
+
+    // 4. resourceCost — spend x scarcity, hinged on the pool left (rage
+    // pooling gets its clock through the PREP/enabler machinery instead).
+    if (spec.powerCost && snap.selfMaxPower > 0
+        && spec.powerType == Powers(bot->getPowerType()))
+    {
+        float const costFrac = float(spec.powerCost) / float(snap.selfMaxPower);
+        float const afterFrac = std::clamp(float(snap.selfPower - int32(spec.powerCost))
+            / float(snap.selfMaxPower), 0.0f, 1.0f);
+        terms.resourceCost -= RESOURCE_SCARCITY_WEIGHT * costFrac * (1.0f - afterFrac);
+        snap.selfPower = std::max(0, snap.selfPower - int32(spec.powerCost));
+    }
+    if (proj.resourceDelta > 0 && spec.generatesPower == Powers(bot->getPowerType()))
+    {
+        // Rage is x10 in GetPower units vs effect values.
+        int32 const gained = spec.generatesPower == POWER_RAGE
+            ? proj.resourceDelta * 10
+            : proj.resourceDelta;
+        snap.selfPower = std::min(snap.selfMaxPower, snap.selfPower + gained);
+    }
+
+    // 5. interruptRisk — armed-and-able kick vs our visible hard cast,
+    // priced as-if-fires (perfect info says he CAN; probability discounts
+    // belong to the difficulty layer).
+    if (castSec > 0.1f)
+    {
+        for (uint8 i = 0; i < snap.foeCount; ++i)
+        {
+            WorldSnapshot::Foe const& foe = snap.foes[i];
+            if (!foe.alive || !foe.losToSelf || foe.kickReadySec >= castSec)
+                continue;
+            float const freeSec = std::max(0.0f, castSec - foe.ccSec);
+            if (foe.distToSelf > KICK_REACH_YD + foe.runSpeed * freeSec)
+                continue;
+            terms.interruptRisk -= INTERRUPT_WASTE_WEIGHT * castSec
+                + INTERRUPT_LOCKOUT_WEIGHT * KICK_LOCKOUT_SEC;
+            break;      // one landed kick is the catastrophe; don't stack
+        }
+    }
+
+    // 6. positionDeficit — stationary seconds beyond the exported window,
+    // in movement's currency (the handshake).
+    if (castSec > 0.0f && !spec.usableMoving)
+    {
+        float const over = std::max(0.0f, castSec + CAST_SAFETY_MARGIN_SEC - snap.stayWindowSec);
+        terms.positionDeficit -= over * POSITION_DEFICIT_RATE;
+    }
+
+    // State the projection changes beyond numbers: posture, teleports.
+    if (spec.grantsStanceMask)
+        snap.selfStanceMask = spec.grantsStanceMask;
+    if (proj.distanceClosedYd > 0.0f && cand.foeIdx >= 0)
+    {
+        snap.selfX = proj.selfPosAfter.GetPositionX();
+        snap.selfY = proj.selfPosAfter.GetPositionY();
+        snap.foes[cand.foeIdx].distToSelf = 0.0f;
+        // Post-teleport stay-window: the cheap contact-clock approximation
+        // (plan open question 2 — MovePlanner::ScorePoint is the upgrade).
+        snap.stayWindowSec = 0.0f;
+    }
+
+    // The button's own cooldown starts.
+    uint32 const cdMs = std::max(spec.info->RecoveryTime, spec.info->CategoryRecoveryTime);
+    if (cand.specIdx < WorldSnapshot::MAX_SPECS)
+        snap.specReadySec[cand.specIdx] = std::max(snap.specReadySec[cand.specIdx], float(cdMs) / 1000.0f);
+
+    snap.Advance(busySec);
+    return busySec;
+}
+
+std::string LineText(PlanLine const& line)
+{
+    std::string text = "[";
+    for (uint8 i = 0; i < line.len; ++i)
+    {
+        if (i)
+            text += ">";
+        Action const& act = line.acts[i];
+        switch (act.kind)
+        {
+            case ActKind::CAST:
+            case ActKind::PREP:
+                text += Acore::StringFormat("{}{}", act.kind == ActKind::PREP ? "prep:" : "", act.spellId);
+                break;
+            case ActKind::HOLD:
+                text += Acore::StringFormat("hold:{}({:.1f}s)", act.holdClockTag, act.durSec);
+                break;
+            case ActKind::MOVE:
+                text += "MOVE";
+                break;
+        }
+    }
+    text += "]";
+    return text;
+}
+
+std::string TermsText(TermBreakdown const& t)
+{
+    return Acore::StringFormat(
+        "terms{{surv:{:+.1f} kill:{:+.1f} cc:{:+.1f} res:{:+.1f} irisk:{:+.1f} pos:{:+.1f} inc:{:+.1f} hold:{:+.1f}}}",
+        t.selfSurvival, t.killProgress, t.ccDenial, t.resourceCost,
+        t.interruptRisk, t.positionDeficit, t.incumbency, t.holdPayoff);
+}
+
+// The alt's computed why: the term where it loses most to the winner.
+char const* WorstDeltaTerm(TermBreakdown const& winner, TermBreakdown const& alt)
+{
+    struct Pair
+    {
+        char const* name;
+        float delta;
+    };
+    Pair const pairs[] =
+    {
+        { "surv", alt.selfSurvival - winner.selfSurvival },
+        { "kill", alt.killProgress - winner.killProgress },
+        { "cc", alt.ccDenial - winner.ccDenial },
+        { "res", alt.resourceCost - winner.resourceCost },
+        { "irisk", alt.interruptRisk - winner.interruptRisk },
+        { "pos", alt.positionDeficit - winner.positionDeficit },
+        { "inc", alt.incumbency - winner.incumbency },
+        { "hold", alt.holdPayoff - winner.holdPayoff },
+    };
+    Pair const* worst = &pairs[0];
+    for (Pair const& pair : pairs)
+        if (pair.delta < worst->delta)
+            worst = &pair;
+    return worst->name;
+}
+
+WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const& truth,
+    AbilityBook const& book)
+{
+    WorldSnapshot snap;
+    snap.selfX = bot->GetPositionX();
+    snap.selfY = bot->GetPositionY();
+    snap.selfZ = bot->GetPositionZ();
+    snap.selfHp = float(bot->GetHealth());
+    snap.selfMaxHp = float(bot->GetMaxHealth());
+    snap.selfPower = bot->GetPower(Powers(bot->getPowerType()));
+    snap.selfMaxPower = std::max(1, int32(bot->GetMaxPower(Powers(bot->getPowerType()))));
+    ShapeshiftForm const form = bot->GetShapeshiftForm();
+    snap.selfStanceMask = form ? 1u << (form - 1) : 0;
+
+    if (UnitTrack const* self = truth.Track(bot->GetGUID()))
+    {
+        snap.selfNetDps = self->dps;
+        snap.selfCcSec = float(self->ccdRemainingMs) / 1000.0f;
+    }
+
+    snap.stayWindowSec = state.budget.computedMs ? state.budget.stayWindowSec : MoveBudget::FREE_SEC;
+    snap.repositionGainSec = state.budget.repositionGainSec;
+
+    // Own clocks: cooldown + GCD only — power gates live against the
+    // snapshot pool, which is exactly what lets a slot-1 Bloodrage unlock
+    // a slot-2 Intercept.
+    std::span<AbilitySpec const> const specs = book.Specs();
+    for (uint32 i = 0; i < specs.size() && i < WorldSnapshot::MAX_SPECS; ++i)
+    {
+        uint32 const cdMs = bot->HasSpellCooldown(specs[i].spellId)
+            ? bot->GetSpellCooldownDelay(specs[i].spellId)
+            : 0;
+        uint32 const gcdMs = bot->GetGlobalCooldownMgr().GetGlobalCooldown(specs[i].info);
+        snap.specReadySec[i] = float(std::max(cdMs, gcdMs)) / 1000.0f;
+    }
+
+    for (UnitTrack const& enemy : truth.OpponentsOf(state.team))
+    {
+        if (snap.foeCount >= WorldSnapshot::MAX_UNITS)
+            break;
+        WorldSnapshot::Foe& foe = snap.foes[snap.foeCount++];
+        foe.guid = enemy.guid;
+        foe.alive = enemy.alive;
+        foe.x = enemy.pos.GetPositionX();
+        foe.y = enemy.pos.GetPositionY();
+        foe.netDps = enemy.dps;
+        foe.runSpeed = enemy.runSpeed;
+        foe.distToSelf = bot->GetExactDist2d(&enemy.pos);
+        foe.ccSec = float(enemy.ccdRemainingMs) / 1000.0f;
+        foe.kickReadySec = enemy.kickReadyInSec;
+        foe.closerReadySec = enemy.closerReadyInSec;
+        foe.losToSelf = truth.RayLoS(bot->GetPosition(), enemy.pos);
+        if (Player* foePlayer = ObjectAccessor::FindPlayer(enemy.guid))
+            foe.hp = float(foePlayer->GetHealth());
+        else
+            foe.hp = enemy.healthPct * 20000.0f;
+    }
+
+    return snap;
+}
+}
+
+void RequestPlanExplain(ObjectGuid bot)
+{
+    ExplainRequests().insert(bot);
+}
+
+CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView const& view,
+    uint8 searchDepth, FightLog& log)
+{
+    Standing& standing = _standing[bot->GetGUID()];
+    ++standing.ageTicks;
+    state.castBid = CastBid();
+
+    if (!view.truth)
+        return {};
+
+    AbilityBook const* book = BookFor(bot);
+    Kit const* kit = KitFor(bot->getClass(), 0);
+    if (!book || book->Specs().empty())
+        return {};
+
+    // ---- mid-cast bookkeeping (remaining time is tracked, not readable).
+    Spell* current = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+    bool const casting = bot->HasUnitState(UNIT_STATE_CASTING) && current;
+    uint32 const nowMs = getMSTime();
+    float castRemainSec = 0.0f;
+    if (casting)
+    {
+        if (standing.castSpellId != current->GetSpellInfo()->Id)
+        {
+            standing.castSpellId = current->GetSpellInfo()->Id;
+            standing.castStartMs = nowMs;
+        }
+        float const totalSec = float(current->GetCastTime()) / 1000.0f;
+        castRemainSec = std::max(0.0f,
+            totalSec - float(getMSTimeDiff(standing.castStartMs, nowMs)) / 1000.0f);
+    }
+    else
+        standing.castSpellId = 0;
+
+    // ---- two-speed: is this a decision point? ----
+    uint32 const gcdRemainMs = bot->GetGlobalCooldownMgr().GetGlobalCooldown(book->Specs()[0].info);
+
+    bool anyCcd = false;
+    bool closerArmed = false;
+    bool kickArmed = false;
+    for (UnitTrack const& enemy : view.truth->OpponentsOf(state.team))
+    {
+        if (!enemy.alive)
+            continue;
+        anyCcd |= enemy.ccd;
+        closerArmed |= enemy.closerReadyInSec <= 0.0f;
+        kickArmed |= enemy.kickReadyInSec <= 0.0f;
+    }
+
+    // The GCD edge alone would re-search every tick while idle (no gcd
+    // running): MOVE/HOLD emissions stamp busyUntilMs so a yielded slot
+    // stays yielded for its duration unless an invalidation fires.
+    bool const slotFree = nowMs + DECIDE_EDGE_MS >= standing.busyUntilMs;
+    bool const decidePoint = !standing.has
+        || (!casting && gcdRemainMs <= DECIDE_EDGE_MS && slotFree)
+        || (casting && castRemainSec * 1000.0f <= float(DECIDE_EDGE_MS))
+        || std::fabs(float(bot->GetHealth()) - standing.lastHp) > HP_SHOCK_FRAC * float(bot->GetMaxHealth())
+        || state.directive.focus != standing.lastFocus
+        || anyCcd != standing.lastAnyCcd
+        || closerArmed != standing.lastCloserArmed
+        || kickArmed != standing.lastKickArmed
+        || (standing.neededWindowSec > 0.0f && state.budget.computedMs
+            && state.budget.stayWindowSec < standing.neededWindowSec)
+        || getMSTimeDiff(standing.sinceMs, nowMs) > STANDING_MAX_AGE_MS;
+
+    auto noteState = [&]
+    {
+        standing.sinceMs = nowMs;
+        standing.lastHp = float(bot->GetHealth());
+        standing.lastFocus = state.directive.focus;
+        standing.lastAnyCcd = anyCcd;
+        standing.lastCloserArmed = closerArmed;
+        standing.lastKickArmed = kickArmed;
+    };
+
+    // Cheap path: keep the standing order; the executor re-verifies it.
+    if (!decidePoint)
+    {
+        state.plan.ageTicks = standing.ageTicks;
+        KeepBidAlive(*book, bot, state.order.cast, state.castBid, standing.lastBidValue);
+        return state.order.cast;
+    }
+
+    // ---- full search ----
+    int64 const searchStart = NowUs();
+    bool const explain = ExplainRequests().erase(bot->GetGUID()) > 0;
+    TermWeights const weights = WeightsFor(state.directive.objective);
+    WorldSnapshot const root = BuildSnapshot(bot, state, *view.truth, *book);
+
+    std::vector<Cand> cands;
+    cands.reserve(16);
+    EnumerateCands(root, *book, bot, state, true, cands);
+
+    uint32 projections = 0;
+    float bestMoving = 0.0f;    // best line free to move NOW (bid baseline)
+    std::vector<Node> beam;
+    beam.reserve(cands.size());
+    for (Cand const& cand : cands)
+    {
+        if (projections >= MAX_PROJECTIONS)
+            break;
+        ++projections;
+
+        Node node;
+        node.snap = root;
+        float const dur = EvalAction(cand, node.snap, bot, node.line.terms);
+
+        Action& act = node.line.acts[0];
+        act.kind = cand.kind;
+        act.spellId = cand.spec ? cand.spec->spellId : 0;
+        act.target = cand.target;
+        act.startSec = 0.0f;
+        act.durSec = dur;
+        act.holdClockTag = cand.holdTag;
+        node.line.len = 1;
+
+        // Incumbency (A19b) + the kit-order tie-break prior.
+        if (standing.has && standing.line.len && standing.line.acts[0].kind == act.kind
+            && standing.line.acts[0].spellId == act.spellId)
+            node.line.terms.incumbency += INCUMBENT_LINE_BONUS_SEC;
+        if (cand.spec && kit)
+            for (uint32 e = 0; e < kit->entries.size(); ++e)
+                if (kit->entries[e].spellId == cand.spec->decl->spellIdR1)
+                {
+                    node.line.terms.incumbency += float(kit->entries.size() - e) * KIT_ORDER_PRIOR_SEC;
+                    break;
+                }
+
+        node.weighted = Weighted(node.line.terms, weights);
+
+        bool const freeToMove = cand.kind == ActKind::MOVE
+            || (cand.spec && cand.spec->usableMoving);
+        if (freeToMove)
+            bestMoving = std::max(bestMoving, node.weighted);
+
+        beam.push_back(std::move(node));
+    }
+
+    if (beam.empty())
+    {
+        noteState();
+        standing.has = false;
+        return {};
+    }
+
+    std::sort(beam.begin(), beam.end(), [](Node const& a, Node const& b) { return a.weighted > b.weighted; });
+    if (beam.size() > BEAM_WIDTH)
+        beam.resize(BEAM_WIDTH);
+
+    // Depth 2+: expand each survivor with its best follow-up on the
+    // ADVANCED snapshot (no per-step discount — the terminal clocks ARE
+    // the discounting). MOVE is always a slot-2 option, so pure depth-1
+    // value never loses by being expanded.
+    if (searchDepth >= 2)
+    {
+        std::vector<Cand> cands2;
+        for (Node& node : beam)
+        {
+            if (node.snap.nowSec >= PLAN_HORIZON_SEC || projections >= MAX_PROJECTIONS)
+                continue;
+
+            EnumerateCands(node.snap, *book, bot, state, false, cands2);
+            float bestGain = 0.0f;
+            TermBreakdown bestTerms;
+            Action bestAct;
+            WorldSnapshot bestSnap;
+            bool found = false;
+            for (Cand const& cand : cands2)
+            {
+                if (projections >= MAX_PROJECTIONS)
+                    break;
+                ++projections;
+
+                WorldSnapshot after = node.snap;
+                TermBreakdown terms;
+                float const dur = EvalAction(cand, after, bot, terms);
+                float const gain = Weighted(terms, weights);
+                if (!found || gain > bestGain)
+                {
+                    found = true;
+                    bestGain = gain;
+                    bestTerms = terms;
+                    bestSnap = after;
+                    bestAct.kind = cand.kind;
+                    bestAct.spellId = cand.spec ? cand.spec->spellId : 0;
+                    bestAct.target = cand.target;
+                    bestAct.startSec = node.snap.nowSec;
+                    bestAct.durSec = dur;
+                    bestAct.holdClockTag = cand.holdTag;
+                }
+            }
+            if (found)
+            {
+                node.line.acts[1] = bestAct;
+                node.line.len = 2;
+                node.line.terms.Add(bestTerms);
+                node.weighted += bestGain;
+                node.snap = bestSnap;
+            }
+        }
+        std::sort(beam.begin(), beam.end(), [](Node const& a, Node const& b) { return a.weighted > b.weighted; });
+    }
+
+    Node const& best = beam.front();
+
+    if (explain)
+        for (Node const& node : beam)
+            log.Event("PLAN-REPLAY", Acore::StringFormat("bot={} line={} score={:.2f} {}",
+                bot->GetName(), LineText(node.line), node.weighted, TermsText(node.line.terms)));
+
+    // ---- abort compare: the in-progress cast is the incumbent, scored at
+    // REMAINING cost only (spent time is sunk — hysteresis by arithmetic).
+    bool abortNow = false;
+    if (casting && castRemainSec > 0.2f)
+    {
+        float incumbent = 0.0f;
+        TermBreakdown incTerms;
+        if (AbilitySpec const* spec = SpecByResolved(*book, standing.castSpellId))
+        {
+            Cand cand;
+            cand.kind = ActKind::CAST;
+            cand.spec = spec;
+            cand.specIdx = 0;
+            cand.target = bot->GetGUID();
+            WorldSnapshot after = root;
+            EvalAction(cand, after, bot, incTerms);
+            float const totalSec = std::max(float(current->GetCastTime()) / 1000.0f, 0.1f);
+            float const remainFrac = castRemainSec / totalSec;
+            incTerms.positionDeficit *= remainFrac;
+            incTerms.interruptRisk *= remainFrac;
+            incumbent = Weighted(incTerms, weights);
+        }
+
+        if (best.weighted > incumbent + ABORT_FRICTION_SEC)
+        {
+            abortNow = true;
+            char const* collapsing = WorstDeltaTerm(best.line.terms, incTerms);
+            std::string const line = Acore::StringFormat(
+                "CAST-ABORT bot={} spell={} remain={:.1f}s alt={} altScore={:.2f} inc={:.2f} term={}",
+                bot->GetName(), standing.castSpellId, castRemainSec,
+                LineText(best.line), best.weighted, incumbent, collapsing);
+            LOG_INFO("arenabots", "{}", line);
+            log.Event("CAST-ABORT", line);
+        }
+        else
+        {
+            // Let it finish. Keep the standing order and the bid alive so
+            // movement keeps holding for the cast it already paid for.
+            noteState();
+            state.plan.ageTicks = standing.ageTicks;
+            KeepBidAlive(*book, bot, state.order.cast, state.castBid, standing.lastBidValue);
+            return state.order.cast;
+        }
+    }
+
+    // ---- emission ----
+    Action const& first = best.line.acts[0];
+    CastOrder out;
+    out.abortCurrent = abortNow;
+    standing.busyUntilMs = first.kind == ActKind::MOVE || first.kind == ActKind::HOLD
+        ? nowMs + uint32(first.durSec * 1000.0f)
+        : 0;
+    if (first.kind == ActKind::CAST || first.kind == ActKind::PREP)
+    {
+        out.active = true;
+        out.spellId = first.spellId;
+        out.target = first.target;
+        if (kit)
+            for (uint32 e = 0; e < kit->entries.size(); ++e)
+                if (HighestKnownRank(bot, kit->entries[e].spellId) == first.spellId)
+                {
+                    out.kitEntry = uint16(e + 1);
+                    break;
+                }
+
+        // The bid: a stationary cast asks movement to hold, priced as its
+        // margin over the best line free to move (argmax, not a veto).
+        if (AbilitySpec const* spec = SpecByResolved(*book, first.spellId))
+        {
+            float castSec = 0.0f;
+            if (IsStationaryCast(*spec, bot, castSec))
+            {
+                state.castBid.active = true;
+                state.castBid.holdSec = castSec + CAST_SAFETY_MARGIN_SEC;
+                state.castBid.valueSec = std::max(0.05f, best.weighted - bestMoving);
+                state.castBid.spellId = first.spellId;
+                standing.lastBidValue = state.castBid.valueSec;
+            }
+        }
+
+        // T3 — the CheckCast oracle on the NEWLY EMITTED order (never in
+        // the search: it allocates a Spell). A derived "yes" the core
+        // rejects is the model's own bug report; NOT_READY is expected
+        // (we emit up to one edge before the GCD clears).
+        Unit* oracleTarget = out.target == bot->GetGUID() ? bot
+            : ObjectAccessor::GetUnit(*bot, out.target);
+        SpellCastResult const oracle = OracleCheckCast(bot, out.spellId, oracleTarget);
+        if (oracle != SPELL_CAST_OK && oracle != SPELL_FAILED_NOT_READY)
+        {
+            std::string const miss = Acore::StringFormat("bot={} spell={} result={}",
+                bot->GetName(), out.spellId, uint32(oracle));
+            if (miss != standing.lastOracleMiss)
+            {
+                standing.lastOracleMiss = miss;
+                LOG_INFO("arenabots", "ORACLE-MISS {}", miss);
+                log.Event("ORACLE-MISS", miss);
+            }
+            out = CastOrder();
+            out.abortCurrent = abortNow;
+            state.castBid = CastBid();
+        }
+        else
+            standing.lastOracleMiss.clear();
+    }
+
+    // ---- standing update + PLAN logging (transition-filtered) ----
+    bool const changed = !standing.has
+        || standing.line.acts[0].spellId != first.spellId
+        || standing.line.acts[0].kind != first.kind;
+    bool const preempted = standing.has && changed && standing.line.len
+        && (standing.line.acts[0].kind == ActKind::CAST || standing.line.acts[0].kind == ActKind::PREP)
+        && standing.line.acts[0].spellId
+        && !bot->HasSpellCooldown(standing.line.acts[0].spellId);
+
+    if (changed)
+        standing.ageTicks = 0;
+    standing.line = best.line;
+    standing.has = true;
+    standing.neededWindowSec = state.castBid.active ? state.castBid.holdSec : 0.0f;
+    noteState();
+
+    state.plan.firstSpell = first.spellId;
+    state.plan.secondSpell = best.line.len > 1 ? best.line.acts[1].spellId : 0;
+    state.plan.score = best.weighted;
+    state.plan.ageTicks = standing.ageTicks;
+
+    std::string signature = LineText(best.line);
+    if (beam.size() > 1)
+        signature += LineText(beam[1].line);
+    if (signature != standing.lastPlanLog)
+    {
+        standing.lastPlanLog = signature;
+        std::string planText = Acore::StringFormat("bot={} line={} score={:.2f} {} stay={:.1f}",
+            bot->GetName(), LineText(best.line), best.weighted, TermsText(best.line.terms),
+            state.budget.computedMs ? state.budget.stayWindowSec : -1.0f);
+        if (beam.size() > 1)
+            planText += Acore::StringFormat(" alt1={}={:.2f} why={}",
+                LineText(beam[1].line), beam[1].weighted, WorstDeltaTerm(best.line.terms, beam[1].line.terms));
+        planText += Acore::StringFormat(" proj={} us={}", projections, NowUs() - searchStart);
+
+        char const* tag = preempted ? "PLAN-SWITCH" : "PLAN";
+        LOG_INFO("arenabots", "{} {}", tag, planText);
+        log.Event(tag, planText);
+    }
+
+    return out;
+}
+
+} // namespace Arenabots

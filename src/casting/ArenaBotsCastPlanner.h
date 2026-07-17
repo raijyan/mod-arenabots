@@ -6,13 +6,15 @@
 #define MOD_ARENABOTS_ARENABOTSCASTPLANNER_H
 
 /*
- * GATE 2 (single entry = the cast test) / GATE 5 (full kits) — evaluates the
- * bot's kit top-down each brain tick and emits a CastOrder for the first
- * usable entry. One CAST-PICK log line per decision: which entry fired and
- * the why-not reason for every entry above it
- * (docs/arenabrain-design.md §4b).
+ * GATE 5 — the casting decision boundary. The body is an ADAPTER: at
+ * ArenaBots.Engine.SearchDepth >= 1 the DecisionEngine's beam search
+ * decides (PLAN lines); at 0 the migrated priority walk runs instead —
+ * the reactive ablation baseline, A/B-able in the same fight log. The
+ * CastOrder boundary (spell + target, idempotent standing state) is
+ * unchanged either way.
  */
 
+#include "ArenaBotsDecisionEngine.h"
 #include "ArenaBotsDirectives.h"
 #include "ArenaBotsKit.h"
 
@@ -29,20 +31,25 @@ class FightLog;
 class CastPlanner
 {
 public:
-    // Returns an inactive order until gate 2 wires the first kit entry.
-    [[nodiscard]] CastOrder Plan(Player* bot, BotState const& state, PerceptionView const& view, FightLog& log);
+    CastPlanner();
+
+    [[nodiscard]] CastOrder Plan(Player* bot, BotState& state, PerceptionView const& view, FightLog& log);
 
 private:
-    // GATE 5 migration, shadow stage: cross-check each evaluated entry's
-    // hand condition against the ability model and log MODEL-DIVERGE on
-    // disagreement — behaviour unchanged, divergences burned down before
-    // any condition is swapped.
+    // The searchDepth=0 ablation baseline: the migrated kit walk.
+    [[nodiscard]] CastOrder PlanLegacy(Player* bot, BotState& state, PerceptionView const& view, FightLog& log);
+
+    // Shadow-stage comparator (kept: it still guards any residual hand
+    // physics and future kits during their own migrations).
     void ShadowCompare(Player* bot, uint32 entryIndex, KitEntry const& entry, char const* handReason,
         KitContext const& ctx, FightLog& log);
 
     // Divergence transitions per (bot, entry) — the 50ms retry stream
     // must not repeat an unchanged disagreement every tick.
     std::unordered_map<uint64, std::string> _lastDiverge;
+
+    DecisionEngine _engine;
+    uint8 _searchDepth = 2;
 };
 
 } // namespace Arenabots

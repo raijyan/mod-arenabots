@@ -3,6 +3,7 @@
  */
 
 #include "ArenaBotsBrainMgr.h"
+#include "ArenaBotsDecisionEngine.h"
 #include "ArenaBotsDrill.h"
 
 #include "AllBattlegroundScript.h"
@@ -94,6 +95,7 @@ public:
             { "status",  HandleStatusCommand,          SEC_PLAYER, Console::No },
             { "drill",   Arenabots::HandleDrillCommand, SEC_PLAYER, Console::No },
             { "endmatch", HandleEndMatchCommand,       SEC_PLAYER, Console::No },
+            { "explain", HandleExplainCommand,         SEC_PLAYER, Console::No },
         };
 
         static ChatCommandTable commandTable =
@@ -159,6 +161,26 @@ public:
     static bool HandleStatusCommand(ChatHandler* handler)
     {
         sArenaBrainMgr->DrillBrain()->ReportStatus(handler);
+        return true;
+    }
+
+    // GATE 5.5: one-shot PLAN-REPLAY — the target bot's next full search
+    // dumps every evaluated line with its full TermBreakdown to the fight
+    // log. Off by default; steady state stays ~0.7 PLAN lines/sec/bot.
+    static bool HandleExplainCommand(ChatHandler* handler, Optional<PlayerIdentifier> target)
+    {
+        if (!target)
+            target = PlayerIdentifier::FromTargetOrSelf(handler);
+
+        if (!target)
+        {
+            handler->SendSysMessage("ArenaBrain: select a bot or give a name.");
+            return true;
+        }
+
+        Arenabots::RequestPlanExplain(target->GetGUID());
+        handler->PSendSysMessage("ArenaBrain: {} will dump PLAN-REPLAY on its next full search.",
+            target->GetName());
         return true;
     }
 

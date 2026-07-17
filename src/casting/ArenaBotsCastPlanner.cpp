@@ -6,6 +6,7 @@
 
 #include "ArenaBotsAbilityBook.h"
 #include "ArenaBotsFightLog.h"
+#include "Config.h"
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
@@ -13,6 +14,7 @@
 #include "SpellMgr.h"
 #include "StringFormat.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -108,12 +110,35 @@ char const* ModelUsable(KitContext const& ctx, ObjectGuid target)
     return CheckT2(*ctx.spec, ctx.self, targetUnit, *ctx.view->truth);
 }
 
-CastOrder CastPlanner::Plan(Player* bot, BotState const& state, PerceptionView const& view, FightLog& log)
+CastPlanner::CastPlanner()
+{
+    // 0 = the reactive kit walk (ablation baseline), 1 = utility without
+    // look-ahead, 2 = act + follow-up (v1), 3 = compiled-in rogue depth.
+    // A conf option so A/B runs need no rebuild.
+    _searchDepth = uint8(std::clamp(
+        sConfigMgr->GetOption<int32>("ArenaBots.Engine.SearchDepth", 2), 0, int32(PlanLine::MAX_DEPTH)));
+}
+
+CastOrder CastPlanner::Plan(Player* bot, BotState& state, PerceptionView const& view, FightLog& log)
+{
+    if (_searchDepth == 0)
+        return PlanLegacy(bot, state, view, log);
+
+    // The engine path has no blanket lost-control gate: T1 lets ALLOW_
+    // WHILE_* abilities through exactly the states they are flagged for
+    // (finding 135), and the executor mirrors the same per-spell rule.
+    AbilityBook const* book = BookFor(bot);
+    if (!book || book->Specs().empty())
+        return PlanLegacy(bot, state, view, log);
+
+    return _engine.Decide(bot, state, view, _searchDepth, log);
+}
+
+CastOrder CastPlanner::PlanLegacy(Player* bot, BotState& state, PerceptionView const& view, FightLog& log)
 {
     // Mirror the executor's lost-control gate: a pick the executor must
     // refuse is noise, not a plan (fight-3-1784300899: 73 stance picks, all
-    // while feared, zero casts). When a KIT_ALLOW_WHILE_STUNNED entry
-    // exists, this becomes an entry filter instead of a planner skip.
+    // while feared, zero casts).
     if (bot->HasUnitState(UNIT_STATE_LOST_CONTROL))
         return {};
 

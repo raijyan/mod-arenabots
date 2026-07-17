@@ -57,6 +57,15 @@ struct BotTickRecord
     // the writer — 3600 means "not dying").
     float healthPct = 1.0f;
     float ttdSec = 3600.0f;
+
+    // GATE 5.5 — the engine's standing decision + the budget handshake
+    // (planAgeTicks is the flap diagnostic; stayWindow -1 = defaulted).
+    uint32 planFirstSpell = 0;
+    uint32 planSecondSpell = 0;
+    float planScore = 0.0f;
+    uint32 planAgeTicks = 0;
+    float stayWindowSec = -1.0f;
+    float castBidHoldSec = 0.0f;
 };
 
 class FightLog

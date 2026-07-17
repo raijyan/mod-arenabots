@@ -1,0 +1,128 @@
+/*
+ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license: https://github.com/azerothcore/azerothcore-wotlk/blob/master/LICENSE-AGPL3
+ */
+
+#ifndef MOD_ARENABOTS_ARENABOTSWORLDSNAPSHOT_H
+#define MOD_ARENABOTS_ARENABOTSWORLDSNAPSHOT_H
+
+/*
+ * GATE 5.5 — advance the clocks, don't simulate the game. A small value
+ * type built once per search from perception + the enemy books, copied
+ * and advanced per beam expansion. Everything is a scalar clock or a
+ * capped linear extrapolation:
+ *
+ *  - positions: enemies march toward self at run speed, total lead capped
+ *    (~1s) — beyond that the extrapolation is fiction;
+ *  - HP: advances by tracked NET dps (heals already net out — the
+ *    existing TTD machinery) plus the line's own projected effects;
+ *  - opponent response: kit-armed hazard CLOCKS (kick/closer), never
+ *    action search;
+ *  - rays (LoS to self) are taken at BUILD time from current geometry;
+ *    <=1.5s extrapolation rarely flips LoS and per-tick re-derivation
+ *    catches it 20x/s.
+ */
+
+#include "ObjectGuid.h"
+
+#include <algorithm>
+
+namespace Arenabots
+{
+
+struct WorldSnapshot
+{
+    static constexpr uint8 MAX_UNITS = 7;
+    static constexpr uint8 MAX_SPECS = 12;
+    static constexpr float MARCH_LEAD_CAP_SEC = 1.0f;
+    static constexpr float BIG_TTD_SEC = 600.0f;
+
+    struct Foe
+    {
+        ObjectGuid guid;
+        bool alive = false;
+        bool losToSelf = false;     // build-time ray
+        float x = 0.0f;
+        float y = 0.0f;
+        float hp = 0.0f;
+        float netDps = 0.0f;        // net LOSS rate (heals netted out)
+        float runSpeed = 7.0f;
+        float distToSelf = 0.0f;
+        float ccSec = 0.0f;
+        float kickReadySec = 3600.0f;
+        float closerReadySec = 3600.0f;
+        float marchedSec = 0.0f;    // extrapolation budget spent
+    };
+
+    float nowSec = 0.0f;
+
+    // Self.
+    float selfX = 0.0f;
+    float selfY = 0.0f;
+    float selfZ = 0.0f;
+    float selfHp = 0.0f;
+    float selfMaxHp = 1.0f;
+    float selfNetDps = 0.0f;        // net INCOMING loss rate; <= 0 means not dying
+    int32 selfPower = 0;
+    int32 selfMaxPower = 1;
+    uint32 selfStanceMask = 0;
+    float selfCcSec = 0.0f;
+    float stayWindowSec = 3600.0f;
+    float repositionGainSec = 0.0f;
+
+    // Own book clocks, indexed like AbilityBook::Specs().
+    float specReadySec[MAX_SPECS] = {};
+
+    Foe foes[MAX_UNITS];
+    uint8 foeCount = 0;
+
+    [[nodiscard]] float SelfTtdSec() const
+    {
+        return selfNetDps > 1.0f ? selfHp / selfNetDps : BIG_TTD_SEC;
+    }
+
+    [[nodiscard]] float FoeTtdSec(Foe const& foe) const
+    {
+        return foe.netDps > 1.0f ? foe.hp / foe.netDps : BIG_TTD_SEC;
+    }
+
+    // Clocks down, chasers march (CC consumed first, total lead capped),
+    // HP bleeds at the tracked net rate.
+    void Advance(float dt)
+    {
+        if (dt <= 0.0f)
+            return;
+
+        nowSec += dt;
+        selfCcSec = std::max(0.0f, selfCcSec - dt);
+        stayWindowSec = std::max(0.0f, stayWindowSec - dt);
+        if (selfNetDps > 0.0f)
+            selfHp = std::max(0.0f, selfHp - selfNetDps * dt);
+        for (float& ready : specReadySec)
+            ready = std::max(0.0f, ready - dt);
+
+        for (uint8 i = 0; i < foeCount; ++i)
+        {
+            Foe& foe = foes[i];
+            if (!foe.alive)
+                continue;
+
+            float const freeDt = std::max(0.0f, dt - foe.ccSec);
+            foe.ccSec = std::max(0.0f, foe.ccSec - dt);
+            foe.kickReadySec = std::max(0.0f, foe.kickReadySec - dt);
+            foe.closerReadySec = std::max(0.0f, foe.closerReadySec - dt);
+            if (foe.netDps > 0.0f)
+                foe.hp = std::max(0.0f, foe.hp - foe.netDps * dt);
+
+            float const lead = std::min(freeDt, std::max(0.0f, MARCH_LEAD_CAP_SEC - foe.marchedSec));
+            if (lead > 0.0f)
+            {
+                foe.marchedSec += lead;
+                foe.distToSelf = std::max(0.0f, foe.distToSelf - foe.runSpeed * lead);
+            }
+        }
+    }
+};
+
+} // namespace Arenabots
+
+#endif // MOD_ARENABOTS_ARENABOTSWORLDSNAPSHOT_H
