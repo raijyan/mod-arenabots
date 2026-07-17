@@ -53,6 +53,16 @@ constexpr float KEEP_AWAY_LEG = 15.0f;
 // the order changes (300ms at the 50ms tick).
 constexpr uint8 SWAP_COMMIT_TICKS = 6;
 
+// GATE 4, first slice — transit exposure (the sim's documented flaw #1 and
+// the demonstrated 3v1 pincer killer: destination-only scoring walked her
+// into the camped hide point in 13 seconds). Legs are sampled at this
+// spacing; a sample some chaser reaches before her (with margin) is
+// exposed, and exposed time is charged again at this weight. Bunched
+// approaches make rotations cheap BEFORE the pincer closes.
+constexpr float TRANSIT_SAMPLE_STEP = 4.0f;
+constexpr float EXPOSURE_MARGIN_SEC = 0.5f;
+constexpr float EXPOSURE_WEIGHT = 2.0f;
+
 // The hide point a pillar offers at a bearing: vmap-probe the true surface
 // (the table radii are hints; pillars are square) and stand HIDE_GAP off it.
 Position HidePointAt(Perception const& truth, CoverObject const& pillar, float bearing)
@@ -243,9 +253,37 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
         }
         else
         {
-            travel = bot->GetExactDist2d(&hide) / botSpeed;
+            float const legLen = bot->GetExactDist2d(&hide);
+            travel = legLen / botSpeed;
             if (!truth.RayLoS(bot->GetPosition(), hide))
                 travel += (pillar.flatRadius * 2.0f) * 1.5f / botSpeed;  // sim: +BLOCK*1.5 detour when the straight run is blocked
+
+            // Transit exposure: charge every stretch of the leg a chaser
+            // can cut. A fully covered dash ~triples; a leg away from a
+            // bunched pack stays cheap.
+            int const samples = std::max(1, int(legLen / TRANSIT_SAMPLE_STEP));
+            float exposedSeconds = 0.0f;
+            for (int step = 1; step <= samples; ++step)
+            {
+                float const f = float(step) / float(samples);
+                float const sx = bot->GetPositionX() + (hide.GetPositionX() - bot->GetPositionX()) * f;
+                float const sy = bot->GetPositionY() + (hide.GetPositionY() - bot->GetPositionY()) * f;
+                float const herTime = legLen * f / botSpeed;
+
+                for (UnitTrack const& enemy : truth.OpponentsOf(state.team))
+                {
+                    if (!enemy.alive)
+                        continue;
+                    float const dx2 = sx - enemy.pos.GetPositionX();
+                    float const dy2 = sy - enemy.pos.GetPositionY();
+                    if (std::sqrt(dx2 * dx2 + dy2 * dy2) / std::max(enemy.runSpeed, 0.1f) < herTime + EXPOSURE_MARGIN_SEC)
+                    {
+                        exposedSeconds += legLen / float(samples) / botSpeed;
+                        break;
+                    }
+                }
+            }
+            travel += exposedSeconds * EXPOSURE_WEIGHT;
         }
 
         float minChaserTime = std::numeric_limits<float>::max();
