@@ -36,6 +36,8 @@ struct KitContext
     Player* self = nullptr;
     PerceptionView const* view = nullptr;
     Directive const* directive = nullptr;
+    TeamId team = TEAM_NEUTRAL;
+    uint32 spellId = 0;         // entry's spellId resolved to the bot's highest known rank
 };
 
 // nullptr => usable; else the blocking reason for the CAST-PICK log.
@@ -73,9 +75,10 @@ struct KitRegistrar
     KitRegistrar(uint8 cls, uint8 spec, Kit kit) { RegisterKit(cls, spec, kit); }
 };
 
-// GATE 2+: the shared condition-helper library (defined in
-// ArenaBotsCastPlanner.cpp as kits start needing them):
-//   char const* OffCooldown(KitContext const&, uint32 spellId);
+// The shared condition-helper library (defined in ArenaBotsCastPlanner.cpp,
+// grows as kits need them). Live:
+char const* OffCooldown(KitContext const& ctx);     // checks ctx.spellId; returns "cd:8.2s"
+// GATE 5:
 //   char const* DROpen(KitContext const&, uint8 drGroup);
 //   char const* HealSchoolOpen(KitContext const&);            // offensive filler causes a heal-school lockout
 //   char const* PBAoEImmunityScan(KitContext const&);         // both target slots + Fear Ward (finding 132/132b)

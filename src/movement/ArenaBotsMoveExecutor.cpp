@@ -24,6 +24,16 @@ void MoveExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
     if (!order.move.active)
         return;
 
+    // Feared/stunned/confused/charging: the engine owns movement — issuing
+    // against it is wasted (and fear's fleeing generator is not an
+    // arbitration bug). The first re-issue after control returns is
+    // likewise forgiven, not counted as a reassert.
+    if (bot->HasUnitState(UNIT_STATE_LOST_CONTROL))    // includes stunned/feared/confused (CONTROLLED) + charging
+    {
+        order.lostControl = true;
+        return;
+    }
+
     MotionMaster* mm = bot->GetMotionMaster();
 
     // Read-back: is our last physical order still standing? (design §3
@@ -70,9 +80,15 @@ void MoveExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
         && (order.orbiting || destDrift <= refreshDist))
         return;
 
+    // Fresh out of CC: the fleeing/stun generator legitimately replaced our
+    // leg — re-issue without judgement and clear the flag.
+    if (order.lostControl)
+    {
+        order.lostControl = false;
+    }
     // A leg that vanished or was overwritten away from its endpoint is an
     // authority violation — exactly what the orbit test exists to catch.
-    if (order.everIssued && !(legRunning && legOurs) && !nearLegEnd)
+    else if (order.everIssued && !(legRunning && legOurs) && !nearLegEnd)
     {
         ++order.reasserts;
         LOG_INFO("arenabots", "A:REASSERT bot={} mmtop={} legRunning={} legOurs={} reasserts={}",

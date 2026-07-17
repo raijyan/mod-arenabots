@@ -102,6 +102,7 @@ struct BotOrder
     // Physical-order bookkeeping.
     Position lastIssued;
     bool everIssued = false;
+    bool lostControl = false;   // was CC'd last tick — first recovery re-issue is not a violation
     uint32 ordersIssued = 0;
     uint32 reasserts = 0;       // authority violations observed and repaired
 };

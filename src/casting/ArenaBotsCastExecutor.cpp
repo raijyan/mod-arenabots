@@ -2,15 +2,48 @@
  * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license: https://github.com/azerothcore/azerothcore-wotlk/blob/master/LICENSE-AGPL3
  */
 
-// GATE 2 — no-op until the cast test.
-
 #include "ArenaBotsCastExecutor.h"
+
+#include "ArenaBotsFightLog.h"
+#include "Log.h"
+#include "ObjectAccessor.h"
+#include "Player.h"
+#include "StringFormat.h"
 
 namespace Arenabots
 {
 
-void CastExecutor::Execute(Player* /*bot*/, BotOrder& /*order*/, FightLog& /*log*/)
+void CastExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
 {
+    if (!order.cast.active)
+        return;
+
+    // Busy or CC'd: the order stands and is re-verified next tick. Entries
+    // flagged KIT_ALLOW_WHILE_STUNNED get their lost-control bypass at
+    // gate 5 — nothing in the current kits needs it.
+    if (bot->HasUnitState(UNIT_STATE_CASTING) || bot->HasUnitState(UNIT_STATE_LOST_CONTROL))
+        return;
+
+    Unit* target = order.cast.target == bot->GetGUID()
+        ? bot
+        : ObjectAccessor::GetUnit(*bot, order.cast.target);
+    if (!target)
+        return;
+
+    SpellCastResult const result = bot->CastSpell(target, order.cast.spellId, false);
+
+    // Log result TRANSITIONS, not the per-tick retry stream (a GCD-blocked
+    // retry every 50ms is noise; the first failure and the eventual success
+    // are the story).
+    uint32& last = _lastResult[bot->GetGUID()];
+    if (last != uint32(result) + 1)
+    {
+        last = uint32(result) + 1;
+        std::string const line = Acore::StringFormat("CAST bot={} spell={} result={}",
+            bot->GetName(), order.cast.spellId, uint32(result));
+        LOG_INFO("arenabots", "{}", line);
+        log.Event("CAST", line);
+    }
 }
 
 } // namespace Arenabots

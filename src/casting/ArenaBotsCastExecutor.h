@@ -15,6 +15,8 @@
 
 #include "ArenaBotsDirectives.h"
 
+#include <unordered_map>
+
 class Player;
 
 namespace Arenabots
@@ -26,6 +28,11 @@ class CastExecutor
 {
 public:
     void Execute(Player* bot, BotOrder& order, FightLog& log);
+
+private:
+    // Last cast result per bot (+1 so "never cast" differs from result 0) —
+    // the executor logs result transitions, not per-tick retries.
+    std::unordered_map<ObjectGuid, uint32> _lastResult;
 };
 
 } // namespace Arenabots

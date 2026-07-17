@@ -3,37 +3,26 @@
  */
 
 /*
- * GATE 2 (one entry = the cast test) / GATE 5 (full kit) — discipline priest.
- * Source material: docs/wotlk-disc-priest-gladiator-guide.md (§3 kit buckets,
- * §5.1 escalation ladder, §4 weave/DR/mana rules).
+ * Discipline priest kit. One live entry so far — Psychic Scream, the
+ * reference sim's SCARE and the module's first ability (Mike, 2026-07-17).
+ * Full kit lands at gate 5 from docs/wotlk-disc-priest-gladiator-guide.md
+ * (§3 kit buckets, §5.1 escalation ladder, §4 weave/DR/mana rules).
  *
  * Paid-for kit facts that MUST be expressed as conditions here
  * (docs/arenabrain-design.md §7):
  *  - Pain Suppression fires on PREDICTED TIME-TO-DIE, not an hp% panic line.
  *  - Psychic Scream is a self-anchored PBAoE: immunity scan on BOTH target
  *    slots, and the priest's own Fear Ward silently blocks it
- *    (KIT_PBAOE_SCAN_BOTH_SLOTS).
+ *    (KIT_PBAOE_SCAN_BOTH_SLOTS — scan helper lands with gate 5; the drill
+ *    chasers carry no fear immunity).
  *  - Offensive filler causes a heal-school lockout (HealSchoolOpen gate on
  *    every filler entry).
  *  - Every Man for Himself-class effects need KIT_ALLOW_WHILE_STUNNED.
- *
- * Example of the intended shape (goes live at gate 2/5):
- *
- *   static KitEntry const DISC[] =
- *   {
- *       { "PainSuppression", 33206,
- *         [](KitContext const& c) -> char const*
- *         {
- *             if (char const* r = OffCooldown(c, 33206)) return r;
- *             return PredictedTimeToDie(c.directive->focus, c) < 4000 ? nullptr : "ttd:ok";
- *         },
- *         FocusAlly, 0 },
- *       ...
- *   };
  */
 
 #include "ArenaBotsKit.h"
 
+#include "Player.h"
 #include "SharedDefines.h"
 
 namespace Arenabots
@@ -41,9 +30,54 @@ namespace Arenabots
 
 namespace
 {
-    // Empty until gate 2 wires the first entry (the cast test).
-    Kit const KIT{"disc-priest", {}};
-    KitRegistrar const REGISTRAR{CLASS_PRIEST, 0 /*spec: disc*/, KIT};
+    // Psychic Scream's aura radius is 8y; demand targets a little inside it
+    // so latency and the next 50ms of chaser movement can't waste the cast.
+    constexpr float SCREAM_RADIUS = 7.0f;
+    constexpr uint32 SCREAM_MIN_VICTIMS = 2;
+
+    // The sim's scare rule: fires only when it can hit TWO+ chasers at once
+    // — each within range AND in the caster's line of sight. (Mike: later
+    // it also fires on a single target when it reduces danger or assists a
+    // kill — that arrives as a separate entry with its own condition, not a
+    // loosening of this one.)
+    char const* ScreamUsable(KitContext const& ctx)
+    {
+        if (char const* reason = OffCooldown(ctx))
+            return reason;
+
+        Perception const* truth = ctx.view->truth;
+        if (!truth)
+            return "no-perception";
+
+        uint32 victims = 0;
+        for (UnitTrack const& enemy : truth->OpponentsOf(ctx.team))
+        {
+            if (!enemy.alive)
+                continue;
+            if (ctx.self->GetExactDist2d(&enemy.pos) > SCREAM_RADIUS)
+                continue;
+            if (!truth->RayLoS(ctx.self->GetPosition(), enemy.pos))
+                continue;
+            ++victims;
+        }
+
+        if (victims < SCREAM_MIN_VICTIMS)
+            return victims == 0 ? "victims:0" : "victims:1";
+        return nullptr;
+    }
+
+    ObjectGuid ScreamTarget(KitContext const& ctx)
+    {
+        return ctx.self->GetGUID();     // self-anchored PBAoE
+    }
+
+    KitEntry const DISC[] =
+    {
+        { "PsychicScream", 8122, &ScreamUsable, &ScreamTarget, KIT_PBAOE_SCAN_BOTH_SLOTS },
+    };
+
+    Kit const KIT{ "disc-priest", DISC };
+    KitRegistrar const REGISTRAR{ CLASS_PRIEST, 0 /*spec: disc*/, KIT };
 }
 
 } // namespace Arenabots
