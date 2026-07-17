@@ -126,6 +126,19 @@ constexpr float ONWARD_WEIGHT = 1.0f;
 // The blocking disc is flatRadius (the guaranteed-solid inscribed face —
 // cornerRadius would over-block diagonal approaches to a square pillar).
 
+// FINDING A15 — the naked corridor: boxed on the ring (a real pincer, both
+// directions closing) she took the 30y pillar swap in FULL VIEW of all
+// three for 8 seconds instead of breaking out behind the stone past the
+// single-enemy side. The swap was free by every term — chasers behind her
+// arrive past the cut margin, no crowding at the far ring, full onward —
+// because transit only priced being CUT. Being SEEN is a cost too: naked
+// seconds are charge lanes, cast windows and slows the moment enemies have
+// buttons. Every leg/arc sample now charges the seconds it spends in an
+// un-CC'd enemy's sightline, so covered routes genuinely undercut naked
+// ones. Destinations already pay/earn sight via denial; onward stays pure
+// time (it is a mobility bonus, not a route).
+constexpr float SIGHT_WEIGHT = 0.3f;   // score-seconds per enemy-second of open sightline
+
 // Gentle forward pull on the standing rotation direction: near-parity ties
 // along the ring otherwise read as "wiggle at the corner" instead of
 // banking more distance while a lone chaser wraps.
@@ -478,19 +491,24 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
                     float const sx = pillar.centre.GetPositionX() + std::cos(ang) * ringRadius;
                     float const sy = pillar.centre.GetPositionY() + std::sin(ang) * ringRadius;
                     float const herTime = dTheta * float(a) / float(arcSamples) * ringRadius / botSpeed;
+                    float const stepSec = dTheta / float(arcSamples) * ringRadius / botSpeed;
+                    Position const sample(sx, sy, pillar.centre.GetPositionZ());
 
+                    bool cutHere = false;
+                    uint32 seen = 0;
                     for (UnitTrack const& enemy : truth.OpponentsOf(state.team))
                     {
                         if (!enemy.alive)
                             continue;
-                        float const cutTime = enemyTravelTo(enemy, pillar, sx, sy)
-                            + float(enemy.ccdRemainingMs) / float(IN_MILLISECONDS);
-                        if (cutTime < herTime - ARC_CUT_LEAD_SEC)
-                        {
-                            travel += dTheta / float(arcSamples) * ringRadius / botSpeed * EXPOSURE_WEIGHT;
-                            break;
-                        }
+                        float const ccdSec = float(enemy.ccdRemainingMs) / float(IN_MILLISECONDS);
+                        if (!cutHere && enemyTravelTo(enemy, pillar, sx, sy) + ccdSec < herTime - ARC_CUT_LEAD_SEC)
+                            cutHere = true;
+                        if (ccdSec <= herTime && truth.RayLoS(sample, enemy.pos))
+                            ++seen;
                     }
+                    if (cutHere)
+                        travel += stepSec * EXPOSURE_WEIGHT;
+                    travel += stepSec * float(seen) * SIGHT_WEIGHT;
                 }
             }
             else
@@ -506,29 +524,35 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState const& state, Perception c
                 // from a bunched pack stays cheap.
                 int const samples = std::max(1, int(legLen / TRANSIT_SAMPLE_STEP));
                 float exposedSeconds = 0.0f;
+                float seenSeconds = 0.0f;
                 for (int step = 1; step <= samples; ++step)
                 {
                     float const f = float(step) / float(samples);
                     float const sx = bot->GetPositionX() + (hide.GetPositionX() - bot->GetPositionX()) * f;
                     float const sy = bot->GetPositionY() + (hide.GetPositionY() - bot->GetPositionY()) * f;
                     float const herTime = legLen * f / botSpeed;
+                    float const stepSec = legLen / float(samples) / botSpeed;
+                    Position const sample(sx, sy, bot->GetPositionZ());
 
+                    bool cutHere = false;
                     for (UnitTrack const& enemy : truth.OpponentsOf(state.team))
                     {
                         if (!enemy.alive)
                             continue;
+                        float const ccdSec = float(enemy.ccdRemainingMs) / float(IN_MILLISECONDS);
                         float const dx2 = sx - enemy.pos.GetPositionX();
                         float const dy2 = sy - enemy.pos.GetPositionY();
-                        float const cutTime = std::sqrt(dx2 * dx2 + dy2 * dy2) / std::max(enemy.runSpeed, 0.1f)
-                            + float(enemy.ccdRemainingMs) / float(IN_MILLISECONDS);
-                        if (cutTime < herTime + EXPOSURE_MARGIN_SEC)
-                        {
-                            exposedSeconds += legLen / float(samples) / botSpeed;
-                            break;
-                        }
+                        if (!cutHere
+                            && std::sqrt(dx2 * dx2 + dy2 * dy2) / std::max(enemy.runSpeed, 0.1f) + ccdSec
+                                < herTime + EXPOSURE_MARGIN_SEC)
+                            cutHere = true;
+                        if (ccdSec <= herTime && truth.RayLoS(sample, enemy.pos))
+                            seenSeconds += stepSec;
                     }
+                    if (cutHere)
+                        exposedSeconds += stepSec;
                 }
-                travel += exposedSeconds * EXPOSURE_WEIGHT;
+                travel += exposedSeconds * EXPOSURE_WEIGHT + seenSeconds * SIGHT_WEIGHT;
             }
 
             float minChaserTime = std::numeric_limits<float>::max();
