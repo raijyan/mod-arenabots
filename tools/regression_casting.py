@@ -12,6 +12,7 @@ Usage: python3 regression_casting.py <fight-log.jsonl>
 
 import json
 import math
+import re
 import sys
 
 SCREAM_IDS = {8122, 8124, 10888, 10890}
@@ -128,7 +129,9 @@ def main():
     # that is her last live button prices the risk and may rightly commit.
     flashes = cast_events(events, FLASH_HEAL_IDS, bot=runner)
     kicks = cast_events(events, PUMMEL_IDS)
+    plan_rows = sorted(plans + switches, key=lambda ev: ev.get("t", 0))
     doomed = 0
+    eaten_priced = 0
     tight = 0
     for t, _, _ in flashes:
         her, _ = frame_at(t)
@@ -148,11 +151,25 @@ def main():
         hit = min(x for x in (contact, kicked) if x is not None) if (contact or kicked) else None
         if hit is not None:
             doomed += 1
-            # --- scenario 2/3: the punished start must have aborted first.
+            # --- scenario 2/3 (re-scoped run 11, first live Pummels): a
+            # punished start is only a FAIL when the model was BLIND to it
+            # — the emitting PLAN priced irisk at 0.0 with the kick armed.
+            # A priced gamble (irisk charged, survival bigger, she's
+            # dying) is a decision, and vs slow drill kickers it won 9 of
+            # 16 starts this run; punishing it would just re-teach B16
+            # (never hard-cast = starve). Unpriced eats stay hard fails.
             if not any(t <= at <= hit for at in aborts):
                 what = "kick" if hit == kicked else "charge"
-                fails.append(f"S2/S3 ATE THE {what.upper()}: Flash Heal at t={t}, {what} landed t={hit}, no CAST-ABORT between")
-    reports.append(f"flash-heal starts {len(flashes)} (tight-window {tight}), punished-within-cast {doomed}, aborts {len(aborts)}")
+                plan = next((ev for ev in reversed(plan_rows)
+                             if ev.get("t", 0) <= t and runner in ev.get("detail", "")
+                             and any(f"[{fid}" in ev.get("detail", "") for fid in FLASH_HEAL_IDS)), None)
+                m = re.search(r"irisk:([+-][\d.]+)", plan.get("detail", "")) if plan else None
+                priced = m is not None and float(m.group(1)) < -0.05
+                if priced:
+                    eaten_priced += 1
+                else:
+                    fails.append(f"S2/S3 ATE THE {what.upper()} UNPRICED: Flash Heal at t={t}, {what} landed t={hit}, no abort, irisk 0.0 in plan")
+    reports.append(f"flash-heal starts {len(flashes)} (tight-window {tight}), punished-within-cast {doomed} (priced-gamble {eaten_priced}), aborts {len(aborts)}")
 
     # --- scenario 4: closers vs the scream — a charge that lands and is
     # answered by the caster being feared within 1s means the engine charged
@@ -259,6 +276,13 @@ def main():
         reports.append(f"  oracle-miss: {ev.get('detail', '')}")
     for ev in diverges[:5]:
         reports.append(f"  diverge: {ev.get('detail', '')}")
+    # Run-11 tracer: ready PBAoE CC passed over with the pack in radius —
+    # each line prints the score it lost with (or NOT-ENUMERATED).
+    cc_passes = [ev for ev in events if ev.get("tag") == "CC-PASS"]
+    if cc_passes:
+        reports.append(f"CC-PASS {len(cc_passes)} (held-scream tracer)")
+        for ev in cc_passes[:5]:
+            reports.append(f"  cc-pass: t={ev.get('t', 0)} {ev.get('detail', '')}")
 
     for line in reports:
         print("  " + line)

@@ -126,6 +126,17 @@ constexpr float SURVIVAL_RELAXED_TTD_SEC = 30.0f;
 constexpr float ANTICIPATION_VALUE_SEC = 12.0f;
 constexpr float ANTICIPATION_HORIZON_SEC = 5.0f;
 
+// Finding B22 (run 11, Mike's pre-hot doctrine): safety empties a heal's
+// COSTS, never its value. Hinging anticipation purely on contact
+// imminence priced a 65% deficit at ZERO the moment her own scream
+// bought 8s of quiet — renew starved for the last 29s of the fight, in
+// exactly the free window a human healer uses to top off (kick risk,
+// pushback and forfeited motion all gone). While a live enemy
+// guarantees contact resumes, a real deficit is a standing liability:
+// the imminence multiplier gets a floor. (Rare for a priest; a resto
+// druid not pre-hotting for future damage is a death sentence — Mike.)
+constexpr float ANTICIPATION_SAFE_FLOOR = 0.5f;
+
 // Finding B11: melee pushback on hard casts — each contact hit adds
 // ~0.5s (two count). A 1.5s heal under two warriors is a 2.5s plant;
 // the deficit/interrupt windows must price the REAL plant.

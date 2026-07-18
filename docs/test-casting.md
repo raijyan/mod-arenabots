@@ -42,7 +42,7 @@ python3 tools/regression_hide_nearest.py <log> # movement must stay green
 | Signature | Scenario | FAIL means |
 |---|---|---|
 | S1 wasted scream | triage | a scream landed with <2 enemies inside 8y at cast time |
-| S2/S3 ate the kick/charge | no doomed casts + correct abort | a hard cast got punished (enemy pummel or charge landed mid-cast) with no CAST-ABORT between start and impact; tight-window starts alone are REPORTED (a desperation heal that prices the risk may rightly commit) |
+| S2/S3 ate the kick/charge | no doomed casts + correct abort | a hard cast got punished (enemy pummel or charge landed mid-cast) with no CAST-ABORT between start and impact AND the emitting PLAN priced irisk at 0.0 — the model was BLIND to an armed kicker (run-11 re-scope: with live Pummels, a priced gamble under kill pressure is a decision — it won 9 of 16 starts — and is counted as `priced-gamble` info instead; finding B23: both unpriced eats were LoS-blocked melee kickers 6y off behind the pillar, so the irisk gate no longer skips no-LoS foes) |
 | S4 charged into the scream | hold-for-Intercept | a closer landed and its caster was feared within 1s — depth-2 should have held for the break |
 | S5 wasted heal | GCD economy | a hard heal started at >=95% hp (finding B5's gates-open spam — tie-break priors are not reasons to cast) |
 | S6 swing wedge | melee fundamentals | a KILL bot sat in melee range of its focus for 3s+ with UNIT_STATE_MELEE_ATTACKING down (finding B15 — fear clears the state, keeps the victim, and nothing core-side re-adds it), or with every swing gate green and the attack timer pinned ready (swings should fire and don't) |
@@ -59,6 +59,14 @@ Reported (compare against the baseline once frozen):
   to special-case in a kit
 - PLAN / PLAN-SWITCH counts + planAge median (the flap diagnostic — the
   same idiom that caught movement's stutter-in-place)
+- CC-PASS events (run-11 tracer): a ready PBAoE CC with 2+ victims in
+  radius that the chosen line does not contain, logged 1/s with the score
+  it lost with — all-zero terms + res:-0.5 means projection veto
+  ("dr:dead"), a small cc term means DR/imminence discount, NOT-ENUMERATED
+  means the enumeration gate dropped it. Wired because run 11's 7s scream
+  hold survived every static theory (radius, LoS, DR reset, weights all
+  checked out); the silent full searches between transition-filtered PLAN
+  lines were unexplainable from the log alone
 - per-attacker damage totals from DMG events (ground truth from the
   DealDamage hook — B15; "NONE recorded" on a log with swing telemetry is
   itself the red flag). Tick rows carry `sw` (swing-gate bitmask: 0x1

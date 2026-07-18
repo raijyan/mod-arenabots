@@ -499,8 +499,18 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
         }
         else if (creditable > 0.0f)
         {
-            float const imminence = std::clamp(
+            float imminence = std::clamp(
                 1.0f - snap.stayWindowSec / ANTICIPATION_HORIZON_SEC, 0.0f, 1.0f);
+            // B22: the fear/LoS window is when a healer TOPS OFF — the
+            // costs (kick, pushback, motion) are zero right now and the
+            // enemies are still in the arena. Floor the multiplier while
+            // any live foe guarantees contact resumes.
+            for (uint8 i = 0; i < snap.foeCount; ++i)
+                if (snap.foes[i].alive)
+                {
+                    imminence = std::max(imminence, ANTICIPATION_SAFE_FLOOR);
+                    break;
+                }
             terms.selfSurvival += creditable / std::max(snap.selfMaxHp, 1.0f)
                 * ANTICIPATION_VALUE_SEC * imminence;
             snap.selfHp = std::min(snap.selfMaxHp, snap.selfHp + healOnly);
@@ -611,8 +621,15 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
         for (uint8 i = 0; i < snap.foeCount; ++i)
         {
             WorldSnapshot::Foe const& foe = snap.foes[i];
-            if (!foe.alive || !foe.losToSelf || foe.kickReadySec >= plantSec)
+            if (!foe.alive || foe.kickReadySec >= plantSec)
                 continue;
+            // B23 (run 11, both unpriced eaten kicks): LoS is NOT a kick
+            // shield — a melee kicker 6y off behind the pillar walks out
+            // and Pummels mid-plant (Benellis t=7077, Peflydis t=10140
+            // both read losToSelf=false at cast start and landed anyway).
+            // Build-time LoS says where he IS, not where he'll be during
+            // the plant; the marched distance gate below already excludes
+            // anyone who genuinely cannot reach the cast in time.
             float const freeSec = std::max(0.0f, plantSec - foe.ccSec);
             if (foe.distToSelf > KICK_REACH_YD + foe.runSpeed * freeSec)
                 continue;
@@ -940,6 +957,16 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
 
     uint32 projections = 0;
     float bestMoving = 0.0f;    // best line free to move NOW (bid baseline)
+
+    // Run-11 tracer: a ready PBAoE CC the argmax then passes over is the
+    // B16 postponement signature, and its depth-1 evaluation is about to
+    // be sorted out of the beam — remember it here so CC-PASS can print
+    // the score it lost with (all-zero terms + res:-0.5 = projection
+    // veto, small cc = DR/imminence, no entry at all = enumeration gate).
+    uint32 ccPassSpellId = 0;
+    float ccPassScore = 0.0f;
+    TermBreakdown ccPassTerms;
+
     std::vector<Node> beam;
     beam.reserve(cands.size());
     for (Cand const& cand : cands)
@@ -975,6 +1002,14 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
 
         node.weighted = Weighted(node.line.terms, weights);
         node.firstTerms = node.line.terms;
+
+        if (cand.kind == ActKind::CAST && cand.spec && cand.spec->selfAnchoredAoE
+            && cand.spec->HasKind(EffectKind::CC))
+        {
+            ccPassSpellId = cand.spec->spellId;
+            ccPassScore = node.weighted;
+            ccPassTerms = node.line.terms;
+        }
 
         bool const freeToMove = cand.kind == ActKind::MOVE
             || (cand.spec && cand.spec->usableMoving);
@@ -1146,6 +1181,39 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
         ++bestIdx;
     bool const noneEmittable = bestIdx >= beam.size();
     Node const& best = beam[noneEmittable ? 0 : bestIdx];
+
+    // CC-PASS tracer (run 11): scream held ~7s past ready with 2-3
+    // warriors inside the radius across ~4 silent full searches, and the
+    // transition-filtered PLAN log recorded nothing. Every static theory
+    // (radius, LoS, DR reset, weights) checked out — so log the ground
+    // truth: whenever a PBAoE CC is ready with the pack in radius and the
+    // chosen line does NOT contain it, print what it scored (or that the
+    // enumeration gate dropped it), throttled to 1/s.
+    if (getMSTimeDiff(standing.lastCcPassMs, nowMs) > 1000)
+        for (uint32 i = 0; i < book->Specs().size() && i < WorldSnapshot::MAX_SPECS; ++i)
+        {
+            AbilitySpec const& spec = book->Specs()[i];
+            if (!spec.selfAnchoredAoE || !spec.HasKind(EffectKind::CC))
+                continue;
+            if (root.specReadySec[i] > SLOT_SLACK_SEC || root.specGateSec[i] > 0.06f)
+                continue;
+            uint32 const victims = PbaoeVictimCount(root, spec);
+            if (victims < 2)
+                continue;
+            bool inLine = false;
+            for (uint8 a = 0; a < best.line.len; ++a)
+                inLine |= best.line.acts[a].spellId == spec.spellId;
+            if (inLine)
+                continue;
+            standing.lastCcPassMs = nowMs;
+            log.Event("CC-PASS", ccPassSpellId == spec.spellId
+                ? Acore::StringFormat("bot={} spell={} victims={} score={:.2f} {} best={}={:.2f}",
+                    bot->GetName(), spec.spellId, victims, ccPassScore, TermsText(ccPassTerms),
+                    LineText(best.line), best.weighted)
+                : Acore::StringFormat("bot={} spell={} victims={} NOT-ENUMERATED selfCc={:.1f} best={}={:.2f}",
+                    bot->GetName(), spec.spellId, victims, root.selfCcSec,
+                    LineText(best.line), best.weighted));
+        }
 
     if (explain)
         for (Node const& node : beam)

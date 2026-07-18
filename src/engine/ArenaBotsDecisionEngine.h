@@ -72,6 +72,7 @@ private:
         uint32 castSpellId = 0;
         uint32 busyUntilMs = 0;         // MOVE/HOLD slot pacing: no idle full search inside it
         uint32 nextClockEdgeMs = 0;     // B16: earliest own-button unlock (cd or aura gate) — full-search trigger
+        uint32 lastCcPassMs = 0;        // throttle for the CC-PASS tracer (run-11 held scream)
         std::string lastPlanLog;        // transition filter for PLAN lines
         std::string lastOracleMiss;     // transition filter for ORACLE-MISS
     };
