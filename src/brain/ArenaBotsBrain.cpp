@@ -218,6 +218,25 @@ void ArenaBrain::Think()
                                 bot->SetFacingToObject(focus);
                             }
 
+                            // Run 20 (AUTO-MISS's first catch, result=51):
+                            // the run-18 "no servo needed" claim was HALF
+                            // right — _UpdateAutoRepeatSpell keeps the
+                            // repeat armed while moving, but the per-shot
+                            // CheckCast refuses IsAutoRepeat()+moving
+                            // (Spell.cpp SPELL_FAILED_MOVING). The stutter-
+                            // step lives after all: when the timer is ready
+                            // and the shot would land (sight, range), plant
+                            // for it — the shot fires within the world
+                            // tick, the next brain tick resumes the path,
+                            // and the move executor forgives the re-issue.
+                            if (repeat && bot->isAttackReady(RANGED_ATTACK)
+                                && bot->GetExactDist2d(focus) <= 35.0f
+                                && _perception.RayLoS(bot->GetPosition(), focus->GetPosition()))
+                            {
+                                bot->StopMoving();
+                                state.order.lostControl = true;
+                            }
+
                             // Run 19: the gun was silent for 74 seconds and
                             // no field could say why — timer ready, repeat
                             // armed, arc green, zero shots (the pillar
