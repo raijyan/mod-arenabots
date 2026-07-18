@@ -96,6 +96,9 @@ private:
     // as CC events (run 6: a scream feared one of three STACKED warriors
     // and no log could say whether the aura ever touched the other two).
     std::unordered_map<ObjectGuid, bool> _lastCcd;
+    // Run 19: last silent Auto-Shot refusal per bot (0 = firing clean) —
+    // transition-filters the AUTO-MISS diagnostic.
+    std::unordered_map<ObjectGuid, uint32> _lastAutoMiss;
 
     // The pipeline, in tick order.
     Perception _perception;

@@ -202,7 +202,7 @@ void ArenaBrain::Think()
                             if (bot->GetVictim() != focus)
                                 bot->Attack(focus, false);
 
-                            Spell const* repeat = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL);
+                            Spell* repeat = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL);
                             if ((!repeat || repeat->m_targets.GetUnitTargetGUID() != focus->GetGUID())
                                 && !bot->HasUnitState(UNIT_STATE_CASTING) && bot->HasSpell(AUTO_SHOT_SPELL))
                                 bot->CastSpell(focus, AUTO_SHOT_SPELL, false);
@@ -216,6 +216,26 @@ void ArenaBrain::Think()
                             {
                                 bot->SetInFront(focus);
                                 bot->SetFacingToObject(focus);
+                            }
+
+                            // Run 19: the gun was silent for 74 seconds and
+                            // no field could say why — timer ready, repeat
+                            // armed, arc green, zero shots (the pillar
+                            // merry-go-round refusing LINE_OF_SIGHT at
+                            // every timer tick). Surface the silent
+                            // refusal, transition-filtered like CAST fails.
+                            if (repeat && bot->isAttackReady(RANGED_ATTACK))
+                            {
+                                SpellCastResult const res = repeat->CheckCast(true);
+                                uint32 const code = res == SPELL_CAST_OK ? 0 : uint32(res) + 1;
+                                uint32& last = _lastAutoMiss[bot->GetGUID()];
+                                if (code != last)
+                                {
+                                    last = code;
+                                    if (code && _log.IsOpen())
+                                        _log.Event("AUTO-MISS", Acore::StringFormat(
+                                            "bot={} result={}", bot->GetName(), uint32(res)));
+                                }
                             }
                         }
                         else
@@ -292,6 +312,10 @@ BotTickRecord ArenaBrain::MakeRecord(Player* bot, BotState const& state)
                     rec.swingMask |= 0x8;
                 if (bot->isAttackReady(RANGED_ATTACK))
                     rec.swingMask |= 0x10;
+                // Run 19: the one gate the mask didn't sample was the one
+                // eating every shot — sight to the focus.
+                if (_perception.RayLoS(bot->GetPosition(), focus->GetPosition()))
+                    rec.swingMask |= 0x20;
                 rec.swingTimerMs = bot->getAttackTimer(RANGED_ATTACK);
             }
             else

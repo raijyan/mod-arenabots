@@ -426,15 +426,29 @@ MoveOrder MovePlanner::PlanChase(Player* bot, BotState const& state, Perception 
             return order;
         }
 
-        if (truth.RayLoS(bot->GetPosition(), target->pos)
-            && dist <= (wasHolding ? RANGED_RESUME_RANGE : RANGED_HOLD_RANGE))
+        bool const sight = truth.RayLoS(bot->GetPosition(), target->pos);
+        if (sight && dist <= (wasHolding ? RANGED_RESUME_RANGE : RANGED_HOLD_RANGE))
         {
             _meleeHold.insert(bot->GetGUID());
             order.dest = bot->GetPosition();
             return order;
         }
         _meleeHold.erase(bot->GetGUID());
-        return order;    // direct approach to the band; chase styles are a melee vocabulary
+
+        // Run 19: sight-broken pursuit of an orbiting runner is a 10y
+        // merry-go-round — 74 seconds chasing her COORDINATES around the
+        // stone, LoS never reacquired, every timer tick refused (the
+        // pursuit curve tracks the orbit instead of cutting it). Lead
+        // the velocity so the path aims where she is GOING; sight comes
+        // back, the band plants, the gun speaks.
+        if (!sight)
+        {
+            float const lead = std::clamp((dist - 5.0f) / 20.0f, 0.0f, 1.0f);
+            order.dest.Relocate(target->pos.GetPositionX() + target->vx * lead,
+                                target->pos.GetPositionY() + target->vy * lead,
+                                target->pos.GetPositionZ());
+        }
+        return order;    // approach to the band; chase styles are a melee vocabulary
     }
 
     // B9: stand at reach and swing instead of dancing through the target.
