@@ -4,6 +4,7 @@
 
 #include "ArenaBotsCastExecutor.h"
 
+#include "ArenaBotsAbilityBook.h"
 #include "ArenaBotsFightLog.h"
 #include "Log.h"
 #include "ObjectAccessor.h"
@@ -36,14 +37,19 @@ void CastExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
 
     // Per-spell lost-control gate (finding 135 generalised): ALLOW_WHILE_*
     // spells pass exactly the states they are flagged for; everything else
-    // stands and is re-verified next tick.
+    // stands and is re-verified next tick. W13: also honour the immunity-
+    // purge lift (Berserker Rage breaks its own fear) — this gate read raw
+    // DBC attrs only, so BR's fear-break was refused here even when the
+    // spec derivation had opened it. One authority (DeriveImmunityPurgeLift)
+    // now feeds both places.
     if (bot->HasUnitState(UNIT_STATE_LOST_CONTROL))
     {
         SpellInfo const* info = sSpellMgr->GetSpellInfo(order.cast.spellId);
+        ControlLift const lift = DeriveImmunityPurgeLift(info);
         bool const allowed = info
-            && (!bot->HasUnitState(UNIT_STATE_STUNNED) || info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_STUNNED))
-            && (!bot->HasUnitState(UNIT_STATE_FLEEING) || info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_FLEEING))
-            && (!bot->HasUnitState(UNIT_STATE_CONFUSED) || info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_CONFUSED));
+            && (!bot->HasUnitState(UNIT_STATE_STUNNED) || info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_STUNNED) || lift.stunned)
+            && (!bot->HasUnitState(UNIT_STATE_FLEEING) || info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_FLEEING) || lift.feared)
+            && (!bot->HasUnitState(UNIT_STATE_CONFUSED) || info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_CONFUSED) || lift.confused);
         if (!allowed)
             return;
     }

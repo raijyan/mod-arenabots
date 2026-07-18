@@ -69,6 +69,25 @@ char const* CheckT2(AbilitySpec const& spec, Player* self, Unit* target, Percept
 // out-of-combat requirement). miscValue < 0 matches any.
 bool HasIgnoreAuraState(Player* self, SpellInfo const* info, int32 miscValue);
 
+// W13: the immunity-purge cast lift. Spell::CheckCasterAuras lets a spell
+// be cast under a control effect that it PURGES — ATTR1 IMMUNITY_PURGES_EFFECT
+// plus a mechanic-immunity effect covering the preventing mechanic (and the
+// core's hardcoded trinket/racial id list grants the whole loss-of-control
+// mask). Berserker Rage rides exactly this with its ATTR5 bits all zero, so
+// the attr-only derivation gave its fear-break NO live path. Computed once
+// here and consulted by BOTH the spec derivation (enumeration/CheckT1) and
+// the executor's last-mile gate — the "written once" the warrior doc asks
+// for. The mechanic→state grouping mirrors CheckCasterAuras: the stun set is
+// STUN|FREEZE|HORROR (NOT sap/incap), so BR's sap/incap immunity never
+// falsely opens its stun path.
+struct ControlLift
+{
+    bool feared = false;
+    bool stunned = false;
+    bool confused = false;
+};
+ControlLift DeriveImmunityPurgeLift(SpellInfo const* info);
+
 // The DBC aura gates (CasterAuraSpell / ExcludeTargetAuraSpell family —
 // Weakened Soul blocking PW:Shield is derived DATA, not a hand rule).
 // target may be nullptr; self-casts pass self as target.

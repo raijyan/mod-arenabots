@@ -207,12 +207,16 @@ void AbilityBook::Build(Player* owner, std::span<AbilityDecl const> decls)
         spec.requiredStanceMask = info->Stances;
         spec.stancesNotMask = info->StancesNot;
         spec.allowUnshifted = info->HasAttribute(SPELL_ATTR2_ALLOW_WHILE_NOT_SHAPESHIFTED);
+        // W13: fold in the immunity-purge lift (Berserker Rage's fear-break
+        // rides it with ATTR5 all-zero). Per-mechanic, so BR's stun path
+        // stays shut — the coarse SEM bit would have forced all three open.
+        ControlLift const lift = DeriveImmunityPurgeLift(info);
         spec.allowWhileStunned = info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_STUNNED)
-            || (decl.semantics & SEM_ALLOW_WHILE_STUNNED);
+            || (decl.semantics & SEM_ALLOW_WHILE_STUNNED) || lift.stunned;
         spec.allowWhileFeared = info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_FLEEING)
-            || (decl.semantics & SEM_ALLOW_WHILE_STUNNED);
+            || (decl.semantics & SEM_ALLOW_WHILE_STUNNED) || lift.feared;
         spec.allowWhileConfused = info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_CONFUSED)
-            || (decl.semantics & SEM_ALLOW_WHILE_STUNNED);
+            || (decl.semantics & SEM_ALLOW_WHILE_STUNNED) || lift.confused;
         spec.baseCastMs = info->CalcCastTime();
         spec.gcdMs = info->StartRecoveryTime;
         spec.requiresOutOfCombat = info->HasAttribute(SPELL_ATTR0_NOT_IN_COMBAT_ONLY_PEACEFUL);
@@ -306,6 +310,37 @@ AbilityBook const* BookFor(Player* owner)
 void InvalidateBook(ObjectGuid owner)
 {
     Books().erase(owner);
+}
+
+// W13: mirror the immunity mask Spell::CheckCasterAuras builds (its loop
+// over IMMUNITY_PURGES_EFFECT spells), then map it to the three control
+// states. The stun set is the core's own usableInStun mask (STUN|FREEZE|
+// HORROR) — NOT sap/incap — so a spell immune to sap/incap (Berserker Rage)
+// opens its fear path without falsely opening its stun path.
+ControlLift DeriveImmunityPurgeLift(SpellInfo const* info)
+{
+    ControlLift lift;
+    if (!info || !info->HasAttribute(SPELL_ATTR1_IMMUNITY_PURGES_EFFECT))
+        return lift;
+
+    uint64 mechImmune = 0;
+    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+        if (info->Effects[i].ApplyAuraName == SPELL_AURA_MECHANIC_IMMUNITY)
+            mechImmune |= 1ULL << uint32(info->Effects[i].MiscValue);
+    // The core's hardcoded universal-break ids (PvP trinket / EMFH / TOC
+    // trinket / Bullheaded / Bestial Wrath / Death Within / Medallion) each
+    // grant the whole loss-of-control mask.
+    if (info->Id == 42292 || info->Id == 59752 || info->Id == 65547 || info->Id == 53490
+        || info->Id == 19574 || info->Id == 34471 || info->Id == 46227)
+        mechImmune = IMMUNE_TO_MOVEMENT_IMPAIRMENT_AND_LOSS_CONTROL_MASK;
+
+    constexpr uint64 fearMask = 1ULL << MECHANIC_FEAR;
+    constexpr uint64 confuseMask = 1ULL << MECHANIC_DISORIENTED;
+    constexpr uint64 stunMask = (1ULL << MECHANIC_STUN) | (1ULL << MECHANIC_FREEZE) | (1ULL << MECHANIC_HORROR);
+    lift.feared = (mechImmune & fearMask) != 0;
+    lift.confused = (mechImmune & confuseMask) != 0;
+    lift.stunned = (mechImmune & stunMask) != 0;
+    return lift;
 }
 
 // W3/W4: the core's IGNORE_AURASTATE lifts, mirrored. Two consumers in
