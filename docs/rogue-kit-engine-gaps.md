@@ -256,6 +256,40 @@ Vanish/Cloak/Evasion; the offensive scripts need the scheduler. This
 is `docs/arena-game-sense.md` territory — the rogue is its richest
 client and should drive its design.
 
+### R6.a — worked example: DODGING (not breaking) an instant AoE loss-of-control
+
+The clearest high-value instance of the pre-empt gap, and it generalises
+to every instant AoE CC (Priest Psychic Scream, Warrior/DK fears, Druid
+Roar). Psychic Scream is **instant, 8yd radius on the priest, ~30s CD** —
+so it has **no cast bar to Kick** (R12 can't touch it) and the only ways
+to beat it are anticipatory. The correct-cheapest ladder:
+
+1. **Positional dodge (free).** The bubble is centred on the *priest*, not
+   on us. When we are not training the priest, stepping to >8yd while
+   Scream is up makes it whiff for zero resources. No movement term
+   expresses "the priest's Scream is up and I'm in its radius → melee
+   value drops below a 9yd step-out" — the inverse of the hunter range-band.
+2. **Pre-Cloak (saves the trinket).** Cloak of Shadows is 5s magic
+   immunity on a ~1min CD; dropped ~½s *before* the scream, the fear never
+   applies. This is the R6 pre-empt: it needs the priest's Scream cooldown
+   (R7 calendar) plus the burst-context read that says "now."
+3. **Trinket/EMFH (last).** The blunt 2min break — spent only when caught
+   flat, because the trinket wants to stay alive for their Kidney/HoJ.
+   This is the R18 trinket economy in mirror: don't burn a 2min answer on
+   a fear a 1min Cloak or a free side-step would have beaten.
+
+**What the kit has vs what it can do:** all three buttons are decl'd, but
+wired reactive, and a dodge is predictive. `CloakUsable`
+(`ArenaBotsKitRogue.cpp:342`) only fires *after* `magicDebuffs >= 2` (or
+dying) — a lone scream is one magic debuff, so it won't even reactively
+Cloak it unless we're already dying, and by then we've been feared out of
+position. **Net: the bot can break a scream, wastefully; it cannot dodge
+one.** Dodging needs (R7) an enemy-CC calendar so the scream is *seen
+coming*, and (R6) a pre-emptive answer path that spends Cloak / steps out
+*before* the loss-of-control lands rather than after `UNIT_STATE_LOST_CONTROL`
+is already set. Same two dependencies as the rest of R6/R7; this is just
+their highest-frequency, most-legible payoff.
+
 ## R7 — the CC calendar has no owner (= H9, second class)
 
 §3's five DR rules are the class identity, and only per-entry
@@ -411,39 +445,26 @@ frontal builders are interchangeable damage and the Hemo debuff uptime
 is incidental. Low priority (any builder makes CPs); noted so the SS
 decoupling doesn't read as a silent doctrine regression.
 
-## R18 — control has no TEAM-ENABLING value → the control rogue plays like a damage rogue (headline)
+## R18 (remainder) — control team-value: Part 1 landed; contextual silence + the chain-trap remain
 
-The single biggest thing keeping the rogue from playing her role. The
-engine prices a stun by its (near-zero) direct damage plus a flat CC
-term, so **Cheap Shot — pure control, ~0 damage — never fires**: 0
-casts, not one plan line, across a full match (fight-1-1784391458).
-She opens everyone, including a warrior (Peflydis, rage), with Garrote
-instead, because Garrote carries a bleed + a silence the engine values
-flat. Two model gaps underneath, both confirmed by Mike's doctrine:
+Part 1 (the team-enabling stun value) **landed as R18.1**: a HARD stun/root
+on the kill target now earns `ccSec × KILL_ENABLE_PER_DEALER_SEC × contact
+dealers` (self + allies in reach of the held foe), gated on `!ccBreakable`
+so a breakable CC — Blind/fear/sap — earns none (hitting it breaks it), and
+discounted by the P12 answerFactor. This is what makes Cheap Shot the
+control opener instead of a bleed, and it sidesteps the R2 rear-arc storm
+for openers (Cheap Shot needs no positional). The per-dealer weight is the
+open tuning knob. Two model gaps still stand:
 
-1. **A stun's real value is the TEAM DAMAGE it enables while the target
-   is held, not its duration or its own damage.** Cheap Shot → Kidney
-   is ~10s of the kill target STANDING STILL; for a 3-DPS cleave — and
-   especially a hunter that can't hold attack position (this comp) — a
-   stationary target is the difference between the team landing its
-   damage and chasing air. That position-denial value dwarfs a small
-   DoT on a free-moving target, and the engine cannot see it. Fix
-   direction: price a stun/root by the pursuit-time / attack-window it
-   buys the TEAM (reuse the reach/contact clocks the movement layer
-   already computes — a held target's contact-window goes to ~100% for
-   every ally), scaled by how much the team's DPS depends on the target
-   being stationary. This subsumes the earlier "engine opens with
-   Ambush / prefers damage over control" note — same root: control is
-   priced as its own damage, not as what it unlocks.
-2. **Silence value must be contextual, not flat.** Garrote's silence is
+1. **Silence value must be contextual, not flat.** Garrote's silence is
    ~0 against a non-caster (a warrior) and against a caster with no
    cast to deny; today it is priced the same everywhere, so Garrote
    out-values Cheap Shot on targets where the silence does nothing. The
    track already carries `powerType` (P4) and `castingNow`/`castSpellId`
    (P7) — enough to gate silence value to "a mana target actively
    casting something worth stopping."
-3. **The stun CHAIN is worth more than the sum of its stuns — it forces
-   a trinket decision under time pressure (Mike).** Cheap Shot → Kidney
+2. **The stun CHAIN is worth more than the sum of its stuns — it forces
+   a trinket decision under time pressure.** Cheap Shot → Kidney
    is not two stuns, it is a DR/trinket trap: the opponent must decide
    mid-Cheap-Shot whether to trinket the 4s now or gamble on saving it
    for the Kidney, and forcing that call wrong (trinket burned on the
@@ -458,26 +479,31 @@ flat. Two model gaps underneath, both confirmed by Mike's doctrine:
    calendar (R7 / H9) — the chain's worth depends on the target's stun
    DR being fresh.
 
-With all three, the §5 opener table falls out of value: Cheap Shot the
-default control opener, Garrote only when a silence genuinely pays.
+With Part 1 landed, Cheap Shot is now the default control opener by value;
+the two remainders sharpen it (Garrote stops out-valuing it vs a non-caster,
+and the CS→KS trap gets its true worth). The comp-dependent opener nuance
+the guide gives Garrote (RMP silence-DR economy, saving opener-stun DR for a
+scripted Dance) is the team-brain layer on top (R7).
 
-**Kit side already moved to match (this pass):** Cheap Shot is now the
-default opener above Garrote, and Garrote is demoted to a reactive
-silence (`castingNow`, dropped ROLE_OPENER) — so the WALK path is
-doctrinally correct. But the drills run the BEAM, which ignores kit
-order and picks by value, so Cheap Shot will keep losing until this
-value fix lands. The comp-dependent opener nuance the guide gives
-Garrote (RMP silence-DR economy, saving opener-stun DR for a scripted
-Dance) is the team-brain layer on top (R7).
+## R19 (remainder) — stealth opener timer landed; cover-aware stand-off open
+
+**Landed:** a stealthed rogue below an opener's energy no longer sits on the
+target to be AoE'd out of stealth (the Psychic-Scream-eats-the-opener sin).
+PlanChase holds at `STEALTH_STANDOFF_YD` (outside Scream + detection) and
+times the approach to energy, arriving as the opener comes online. **Open:**
+the stand-off is distance-only — it does not yet break LoS behind cover
+while it waits (a pillar-shadowed hold would be safer still), and the opener
+cost is Cheap Shot's flat 60 rather than the cheapest known opener from the
+book. Both are refinements, not blockers.
 
 ---
 
 ## Suggested triage (my read; Mike decides)
 
-- **Tier 1 — existential:** **R18 (control team-value) — she plays
-  like a damage rogue without it**; Cheap Shot / the CS→KS lockdown is
-  the whole point of a control rogue in a cleave comp and it never
-  fires. Then **R3.1 enumeration veto** (cheapest lever — vetoes
+- **Tier 1 — existential:** **R18 Part 1 (control team-value) LANDED
+  (R18.1)** — Cheap Shot now wins the opener by the team-damage it
+  enables; validate live then tune the per-dealer weight. Then **R3.1
+  enumeration veto** (cheapest lever — vetoes
   frontal Backstab so Hemorrhage lands; the difference between real
   pressure and a 50s smoke break, no movement work). Then R2.1
   (rear-arc chase offset) — the sustained-loop fix that lifts
