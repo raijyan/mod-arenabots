@@ -80,8 +80,18 @@ class ArenaBotsBattlegroundScript : public AllBattlegroundScript
 {
 public:
     ArenaBotsBattlegroundScript() : AllBattlegroundScript("ArenaBotsBattlegroundScript", {
+        ALLBATTLEGROUNDHOOK_ON_BATTLEGROUND_ADD_PLAYER,
         ALLBATTLEGROUNDHOOK_ON_BATTLEGROUND_END,
-        ALLBATTLEGROUNDHOOK_ON_BATTLEGROUND_DESTROY }) { }
+        ALLBATTLEGROUNDHOOK_ON_BATTLEGROUND_DESTROY,
+        ALLBATTLEGROUNDHOOK_ON_BATTLEGROUND_REMOVE_PLAYER_AT_LEAVE }) { }
+
+    // A bot arriving in the holding area (gates still closed) is taken off
+    // playerbots and adopted into a standing HOLD — the handoff moves from
+    // gate-open to start-area arrival so nothing else drives the bot there.
+    void OnBattlegroundAddPlayer(Battleground* bg, Player* player) override
+    {
+        sArenaBrainMgr->OnArenaWarmupArrival(bg, player);
+    }
 
     void OnBattlegroundEnd(Battleground* bg, TeamId /*winnerTeamId*/) override
     {
@@ -90,7 +100,15 @@ public:
 
     void OnBattlegroundDestroy(Battleground* bg) override
     {
-        sArenaBrainMgr->OnArenaEnd(bg);
+        sArenaBrainMgr->OnArenaDestroyed(bg);
+    }
+
+    // End freezes the drill bots on the score screen (playerbots suspended);
+    // this is the thaw — fires per bot on the 2-min auto-remove, the
+    // endmatch march-out, and logout.
+    void OnBattlegroundRemovePlayerAtLeave(Battleground* bg, Player* player) override
+    {
+        sArenaBrainMgr->OnPlayerRemovedFromArena(bg, player);
     }
 };
 

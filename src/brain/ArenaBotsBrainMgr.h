@@ -23,6 +23,7 @@
 #include <vector>
 
 class Battleground;
+class Player;
 
 namespace Arenabots
 {
@@ -49,10 +50,17 @@ public:
     // rosters; the match brain takes over when the gates open (OnArenaStart).
     void RegisterPendingDrill(uint32 instanceId, std::vector<ObjectGuid> runners, std::vector<ObjectGuid> chasers);
 
-    // Match lifecycle handoff: suspend playerbots AI + adopt at start,
-    // release + resume at end/destroy (idempotent).
+    // Match lifecycle handoff: suspend playerbots AI + adopt when each bot
+    // ARRIVES in the holding area (OnBattlegroundAddPlayer) into a standing
+    // HOLD, flip to real roles at gate-open (OnArenaStart), release at end
+    // (idempotent). Bots stay SUSPENDED through WAIT_LEAVE — frozen on the
+    // score screen like a real client — and playerbots AI resumes as the
+    // core removes each one from the arena.
+    void OnArenaWarmupArrival(Battleground* bg, Player* player);
     void OnArenaStart(Battleground* bg);
     void OnArenaEnd(Battleground* bg);
+    void OnArenaDestroyed(Battleground* bg);
+    void OnPlayerRemovedFromArena(Battleground* bg, Player* player);
 
     // .arenabots endmatch — force every live brain-run match to a draw (a
     // no-combat drill never ends on its own). Returns matches ended.
@@ -67,12 +75,25 @@ private:
         std::vector<ObjectGuid> chasers;    // the enemy side — Objective::KILL
     };
 
+    // Suspend playerbots + adopt one arriving bot into `objective` (HOLD at
+    // warmup, real role at gate). Idempotent: a re-role of an already-
+    // adopted bot just reassigns the directive. Returns false if the bot is
+    // not yet on the arena map (caller falls back to the gate pass).
+    bool AdoptOne(ArenaBrain* brain, Battleground* bg, ObjectGuid guid,
+        Objective objective, ObjectGuid focus, ChaseStyle style);
+
     bool _enabled = true;
     uint32 _tickMs = 100;
     std::unique_ptr<ArenaBrain> _drillBrain;
     std::unordered_map<uint32 /*bg instance id*/, std::unique_ptr<ArenaBrain>> _brains;
     std::unordered_map<uint32 /*bg instance id*/, PendingMatch> _pending;
     std::unordered_map<uint32 /*bg instance id*/, uint32 /*BattlegroundTypeId*/> _matchTypes;
+
+    // Bots of an ended drill match, frozen (playerbots AI still suspended)
+    // through the WAIT_LEAVE score screen. Keyed to the instance so a
+    // destroy can flush stragglers; unfrozen one by one as the core removes
+    // them (2-min auto-remove, endmatch march-out, logout).
+    std::unordered_map<ObjectGuid, uint32 /*bg instance id*/> _frozen;
 };
 
 } // namespace Arenabots

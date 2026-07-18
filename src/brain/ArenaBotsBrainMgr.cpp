@@ -92,8 +92,79 @@ void BrainMgr::RegisterPendingDrill(uint32 instanceId, std::vector<ObjectGuid> r
 
 // The hard AI handoff, per bot: playerbots suspended FIRST (the authority
 // precondition — nothing else may write to the MotionMaster), motion cleared,
-// then adopted and given its standing role. The holding area works free:
-// before the gates open playerbots just stands at the gate.
+// Chasers mix the sim's three hunter brains in listed order — the pincer
+// emerges from the mix, not from coordination code.
+static constexpr std::array<std::pair<ChaseStyle, char const*>, 3> CHASE_STYLES = { {
+    { ChaseStyle::DIRECT,    "direct" },
+    { ChaseStyle::INTERCEPT, "intercept" },
+    { ChaseStyle::LEAD,      "lead" },
+} };
+
+// Suspend playerbots + adopt (or re-role) one bot. The map guard is the
+// same one the gate pass used: at warmup arrival the bot is on the arena
+// map, but a straggler ported late may not be — false means "not yet, try
+// again at the gate".
+bool BrainMgr::AdoptOne(ArenaBrain* brain, Battleground* bg, ObjectGuid guid,
+    Objective objective, ObjectGuid focus, ChaseStyle style)
+{
+    Player* bot = ObjectAccessor::FindPlayer(guid);
+    if (!bot || !bot->IsInWorld() || bot->GetMapId() != bg->GetMapId())
+        return false;
+
+    if (!brain->IsControlled(guid))
+    {
+        Bridge::SuspendPlayerbotAi(bot);
+        bot->GetMotionMaster()->Clear();
+        bot->GetMotionMaster()->MoveIdle();
+        brain->Adopt(bot);
+    }
+    brain->AssignRole(guid, objective, focus, bot->GetBgTeamId(),
+        objective == Objective::KILL ? style : ChaseStyle::DIRECT);
+    return true;
+}
+
+// The bot ARRIVES in the holding area (OnBattlegroundAddPlayer, gates still
+// closed): the moment to take it off playerbots, before the module can do
+// anything wrong in the start area (field: wrong poisons, no gate buffs).
+// It stands in a HOLD — movement returns no order, so the core's own
+// start-position keeper never fights us — and OnArenaStart flips it to its
+// real KILL/HIDE role when the gates open.
+void BrainMgr::OnArenaWarmupArrival(Battleground* bg, Player* player)
+{
+    if (!_enabled || !player)
+        return;
+
+    auto pend = _pending.find(bg->GetInstanceID());
+    if (pend == _pending.end())
+        return;
+
+    ObjectGuid const guid = player->GetGUID();
+    bool const isRunner = std::find(pend->second.runners.begin(), pend->second.runners.end(), guid)
+        != pend->second.runners.end();
+    bool const isChaser = std::find(pend->second.chasers.begin(), pend->second.chasers.end(), guid)
+        != pend->second.chasers.end();
+    if (!isRunner && !isChaser)
+        return;     // a real player or an untracked bot keeps its own mind
+
+    auto brainItr = _brains.find(bg->GetInstanceID());
+    if (brainItr == _brains.end())
+    {
+        auto brain = std::make_unique<ArenaBrain>(bg->GetInstanceID());
+        brain->SetTickMs(_tickMs);
+        brainItr = _brains.emplace(bg->GetInstanceID(), std::move(brain)).first;
+        _matchTypes[bg->GetInstanceID()] = uint32(bg->GetBgTypeID());
+    }
+
+    // HOLD until the gates open: stand, own the bot, do OOC setup the kit
+    // can express. No fight log yet — the match starts at the gate.
+    if (AdoptOne(brainItr->second.get(), bg, guid, Objective::HOLD, ObjectGuid::Empty, ChaseStyle::DIRECT))
+        LOG_INFO("arenabots", "brainmgr: warmup adopt {} ({}) on instance {} — playerbots suspended, holding",
+            player->GetName(), isRunner ? "runner" : "chaser", bg->GetInstanceID());
+}
+
+// then re-roled to its standing objective. Most bots are already adopted
+// (warmup arrival); a straggler ported in after the gates opened is picked
+// up here for the first time.
 void BrainMgr::OnArenaStart(Battleground* bg)
 {
     if (!_enabled)
@@ -109,8 +180,17 @@ void BrainMgr::OnArenaStart(Battleground* bg)
         return;
     }
 
-    auto brain = std::make_unique<ArenaBrain>(bg->GetInstanceID());
-    brain->SetTickMs(_tickMs);
+    // The brain usually already exists from the warmup arrivals; create it
+    // now only if no pending bot ever arrived to trigger it.
+    auto brainItr = _brains.find(bg->GetInstanceID());
+    if (brainItr == _brains.end())
+    {
+        auto brain = std::make_unique<ArenaBrain>(bg->GetInstanceID());
+        brain->SetTickMs(_tickMs);
+        brainItr = _brains.emplace(bg->GetInstanceID(), std::move(brain)).first;
+        _matchTypes[bg->GetInstanceID()] = uint32(bg->GetBgTypeID());
+    }
+    ArenaBrain* brain = brainItr->second.get();
 
     ObjectGuid const runnerFocus = pend->second.runners.empty()
         ? ObjectGuid::Empty
@@ -118,35 +198,19 @@ void BrainMgr::OnArenaStart(Battleground* bg)
 
     std::string notes = Acore::StringFormat("drill map={} instance={}", bg->GetMapId(), bg->GetInstanceID());
 
-    // Chasers mix the sim's three hunter brains in listed order — the pincer
-    // emerges from the mix, not from coordination code.
-    static constexpr std::array<std::pair<ChaseStyle, char const*>, 3> CHASE_STYLES = { {
-        { ChaseStyle::DIRECT,    "direct" },
-        { ChaseStyle::INTERCEPT, "intercept" },
-        { ChaseStyle::LEAD,      "lead" },
-    } };
-
-    auto adoptSide = [&](std::vector<ObjectGuid> const& guids, Objective objective, ObjectGuid focus, char const* role)
+    auto roleSide = [&](std::vector<ObjectGuid> const& guids, Objective objective, ObjectGuid focus, char const* role)
     {
         uint32 slot = 0;
         for (ObjectGuid guid : guids)
         {
-            Player* bot = ObjectAccessor::FindPlayer(guid);
-            if (!bot || !bot->IsInWorld() || bot->GetMapId() != bg->GetMapId())
+            auto const& [style, styleName] = CHASE_STYLES[slot++ % CHASE_STYLES.size()];
+            if (!AdoptOne(brain, bg, guid, objective, focus, style))
             {
                 LOG_ERROR("arenabots", "brainmgr: {} bot {} is not in the arena at start — NOT adopted (it will act on playerbots AI)",
                     role, guid.ToString());
                 continue;
             }
-
-            auto const& [style, styleName] = CHASE_STYLES[slot++ % CHASE_STYLES.size()];
-
-            Bridge::SuspendPlayerbotAi(bot);
-            bot->GetMotionMaster()->Clear();
-            bot->GetMotionMaster()->MoveIdle();
-            brain->Adopt(bot);
-            brain->AssignRole(guid, objective, focus, bot->GetBgTeamId(),
-                objective == Objective::KILL ? style : ChaseStyle::DIRECT);
+            Player* bot = ObjectAccessor::FindPlayer(guid);
             if (objective == Objective::KILL)
                 notes += Acore::StringFormat(" {}={}[{}]", role, bot->GetName(), styleName);
             else
@@ -154,14 +218,12 @@ void BrainMgr::OnArenaStart(Battleground* bg)
         }
     };
 
-    adoptSide(pend->second.runners, Objective::HIDE, ObjectGuid::Empty, "runner");
-    adoptSide(pend->second.chasers, Objective::KILL, runnerFocus, "chaser");
+    roleSide(pend->second.runners, Objective::HIDE, ObjectGuid::Empty, "runner");
+    roleSide(pend->second.chasers, Objective::KILL, runnerFocus, "chaser");
 
     brain->OpenFightLog(bg->GetInstanceID(), notes);
     LOG_INFO("arenabots", "brainmgr: match brain LIVE on instance {} — {}", bg->GetInstanceID(), notes);
 
-    _brains[bg->GetInstanceID()] = std::move(brain);
-    _matchTypes[bg->GetInstanceID()] = uint32(bg->GetBgTypeID());
     _pending.erase(pend);
 }
 
@@ -177,14 +239,61 @@ void BrainMgr::OnArenaEnd(Battleground* bg)
     for (ObjectGuid guid : brain->ControlledGuids())
     {
         brain->Release(guid);
+
+        // Playerbots stays SUSPENDED: a real client sits frozen on the score
+        // screen through WAIT_LEAVE, so the bots do too (field report: the
+        // old resume-here made them a half-alive brawl in the corpse of the
+        // match). Motion is cleared because the brain's last order would
+        // keep marching; OnPlayerRemovedFromArena resumes the AI when the
+        // core ports them out. Teleports still land while suspended — the
+        // flag gates UpdateAI, not PlayerbotHolder::UpdateSessions.
         if (Player* bot = ObjectAccessor::FindPlayer(guid))
-            Bridge::ResumePlayerbotAi(bot);
+        {
+            bot->GetMotionMaster()->Clear();
+            bot->GetMotionMaster()->MoveIdle();
+            bot->StopMoving();
+        }
+        _frozen[guid] = bg->GetInstanceID();
     }
 
     brain->CloseFightLog();
     _brains.erase(itr);
     _matchTypes.erase(bg->GetInstanceID());
     LOG_INFO("arenabots", "brainmgr: match brain retired on instance {}", bg->GetInstanceID());
+}
+
+void BrainMgr::OnPlayerRemovedFromArena(Battleground* bg, Player* player)
+{
+    auto itr = _frozen.find(player->GetGUID());
+    if (itr == _frozen.end() || itr->second != bg->GetInstanceID())
+        return;
+
+    _frozen.erase(itr);
+    Bridge::ResumePlayerbotAi(player);
+    LOG_INFO("arenabots", "brainmgr: {} unfrozen leaving instance {}", player->GetName(), bg->GetInstanceID());
+}
+
+void BrainMgr::OnArenaDestroyed(Battleground* bg)
+{
+    OnArenaEnd(bg);
+
+    // Backstop: a suspended bot outliving its arena is a zombie with no
+    // owner — resume anyone the per-player removal hook somehow missed.
+    for (auto itr = _frozen.begin(); itr != _frozen.end();)
+    {
+        if (itr->second != bg->GetInstanceID())
+        {
+            ++itr;
+            continue;
+        }
+
+        if (Player* bot = ObjectAccessor::FindPlayer(itr->first))
+        {
+            Bridge::ResumePlayerbotAi(bot);
+            LOG_INFO("arenabots", "brainmgr: {} unfrozen at destroy of instance {}", bot->GetName(), bg->GetInstanceID());
+        }
+        itr = _frozen.erase(itr);
+    }
 }
 
 uint32 BrainMgr::EndDrillMatches()
