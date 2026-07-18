@@ -119,6 +119,24 @@ void DeriveEffect(AbilitySpec& spec, Player* owner, uint8 effIndex)
                 case SPELL_AURA_MOD_SPEED_ALWAYS:
                     AddKind(spec, EffectKind::Movement);
                     break;
+                // W5: the buff/debuff family that used to derive as a
+                // zero-value Buff. Recorded as facts on the spec; the
+                // `utility` term prices them. Still tagged Buff so the
+                // kind-based machinery (emittable, OOC camp) is unchanged.
+                case SPELL_AURA_MOD_HEALING_PCT:
+                    AddKind(spec, EffectKind::Buff);
+                    if (effect.CalcValue(owner) < 0)
+                        spec.healReductionPct = std::min(1.0f, -float(effect.CalcValue(owner)) / 100.0f);
+                    break;
+                case SPELL_AURA_MOD_DECREASE_SPEED:
+                    AddKind(spec, EffectKind::Buff);
+                    if (effect.CalcValue(owner) < 0)
+                        spec.snarePct = std::min(1.0f, -float(effect.CalcValue(owner)) / 100.0f);
+                    break;
+                case SPELL_AURA_MOD_DISARM:
+                    AddKind(spec, EffectKind::Buff);
+                    spec.disarms = true;
+                    break;
                 default:
                     if (IsCcAura(effect.ApplyAuraName))
                         AddKind(spec, EffectKind::CC);
@@ -172,6 +190,14 @@ void AbilityBook::Build(Player* owner, std::span<AbilityDecl const> decls)
                 spec.aoeRadiusYd = std::max(spec.aoeRadiusYd, info->Effects[i].CalcRadius(owner));
         spec.hostile = !info->IsPositive();
         spec.selfAnchoredAoE = spec.aoeRadiusYd > 0.0f && spec.hostile && !info->NeedsExplicitUnitTarget();
+        // W5: a beneficial buff worth camping OOC (Fortitude, aspects,
+        // Trueshot, Battle Shout) — a positive Buff-kind that is not a
+        // heal/absorb/posture and isn't aimed at an enemy. The OOC-buff
+        // camp and the setup value read this; Hunter's Mark stays hostile
+        // (a debuff), so it is excluded here and priced on the debuff side.
+        spec.selfBuff = !spec.hostile && spec.HasKind(EffectKind::Buff)
+            && !spec.HasKind(EffectKind::Heal) && !spec.HasKind(EffectKind::Absorb)
+            && !spec.HasKind(EffectKind::Posture) && !spec.HasKind(EffectKind::Movement);
         spec.requiredStanceMask = info->Stances;
         spec.stancesNotMask = info->StancesNot;
         spec.allowUnshifted = info->HasAttribute(SPELL_ATTR2_ALLOW_WHILE_NOT_SHAPESHIFTED);

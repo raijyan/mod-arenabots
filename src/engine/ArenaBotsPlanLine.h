@@ -85,11 +85,12 @@ struct TermBreakdown
     float incumbency = 0.0f;
     float holdPayoff = 0.0f;
     float manaWar = 0.0f;       // P4: burned enemy-healer mana (fraction x value)
+    float utility = 0.0f;       // W5: buff/debuff family (heal-denial, snare, disarm, OOC setup)
 
     [[nodiscard]] float Total() const
     {
         return selfSurvival + killProgress + ccDenial + resourceCost
-            + interruptRisk + positionDeficit + incumbency + holdPayoff + manaWar;
+            + interruptRisk + positionDeficit + incumbency + holdPayoff + manaWar + utility;
     }
 
     void Add(TermBreakdown const& other)
@@ -103,6 +104,7 @@ struct TermBreakdown
         incumbency += other.incumbency;
         holdPayoff += other.holdPayoff;
         manaWar += other.manaWar;
+        utility += other.utility;
     }
 };
 
@@ -198,6 +200,33 @@ constexpr float RESOURCE_SCARCITY_WEIGHT = 2.0f;
 // own clock beyond the button's cooldown, already an unlock edge), A21
 // n/a (no future-option component).
 constexpr float MANA_WAR_VALUE_SEC = 8.0f;
+
+// W5 — the buff/debuff value family (one term, `utility`, in shared
+// score-seconds). Six effect classes had NO term and the B5 gate refused
+// them; on the engine path MS priced its weapon damage but never its
+// actual job (§1 "the MS bot"). Birth checklist: B19 ✓ (in the decayed
+// gain), B21 ✓ (written in EvalAction → firstTerms), B16 ✓ (debuffs carry
+// GetMaxDuration so the hostile-duration gate at line ~929 already stops
+// [Hamstring>Hamstring]; self-buffs guard on HasAura), A21 n/a (present
+// value, not a future option — except SETUP, which is OOC-only and one-
+// shot per buff so it cannot become a standing magnet).
+//   healDenial: reductionFrac x durationSec x this (heals denied on the
+//     kill target — the -50% is the whole point of Mortal Strike/Aimed).
+constexpr float HEAL_DENY_VALUE_SEC = 6.0f;
+//   snare: snareFrac x min(durationSec, cap) x this, in chase-seconds
+//     (the currency closers use — a snared target is reached sooner / a
+//     snared chaser is escaped). Uncapped duration would overvalue a 15s
+//     Frost Trap slow vs a kill.
+constexpr float SNARE_VALUE_SEC = 3.0f;
+constexpr float SNARE_DURATION_CAP_SEC = 6.0f;
+//   disarm: durationSec x this — a melee's weapon is most of its output,
+//     removed for the window (a partial CC on foe damage).
+constexpr float DISARM_VALUE_SEC = 1.5f;
+//   SETUP: a beneficial buff/posture not yet up, pressed OOC — beats a
+//     bare MOVE (incumbency 0.3) so stealth/aspect/Fortitude actually get
+//     cast in the holding area, then goes to zero once the aura stands
+//     (HasAura guard) so it never spams or camps as a magnet.
+constexpr float SETUP_VALUE_SEC = 0.6f;
 
 // interruptRisk: armed-and-able kick vs our visible hard cast is priced
 // as-if-fires (perfect info says he CAN; probability discounts belong to

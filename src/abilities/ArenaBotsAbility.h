@@ -175,6 +175,13 @@ struct AbilitySpec
     // T2 — the target's facing is on the unit, free to read.
     bool reqBehindTarget = false;       // Backstab/Ambush/Garrote
     bool reqTargetFacing = false;       // Gouge
+    // W5 — the buff/debuff value family (was EffectKind::Buff = zero term).
+    // Derived once at book build from the aura effects; EvalAction prices
+    // them in the shared seconds currency via the `utility` term.
+    float healReductionPct = 0.0f;      // MOD_HEALING_PCT debuff (MS wound, Aimed) — job #1 of the MS bot
+    float snarePct = 0.0f;              // MOD_DECREASE_SPEED (Hamstring, Wing Clip, Concussive)
+    bool disarms = false;               // MOD_DISARM — the victim's weapon DPS removed
+    bool selfBuff = false;              // a beneficial self-buff to camp OOC (Fortitude, aspects, shouts)
     uint32 baseCastMs = 0;              // unhastened; QueryClocks recomputes live
     uint32 gcdMs = 0;                   // StartRecoveryTime
     uint32 grantsStanceMask = 0;        // posture: stance bits this cast turns on

@@ -17,7 +17,9 @@
 #include "Spell.h"
 #include "SpellAuraDefines.h"
 #include "SpellAuraEffects.h"
+#include "SpellAuras.h"
 #include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "StringFormat.h"
 #include "Timer.h"
 
@@ -86,6 +88,7 @@ struct TermWeights
     float inc = 1.0f;
     float hold = 1.0f;
     float mana = 1.0f;      // P4: the mana-war term's directive dial
+    float util = 1.0f;      // W5: buff/debuff family dial
 };
 
 TermWeights WeightsFor(Objective objective)
@@ -116,7 +119,7 @@ float Weighted(TermBreakdown const& t, TermWeights const& w)
 {
     return t.selfSurvival * w.surv + t.killProgress * w.kill + t.ccDenial * w.cc
         + t.resourceCost * w.res + t.interruptRisk * w.irisk + t.positionDeficit * w.pos
-        + t.incumbency * w.inc + t.holdPayoff * w.hold + t.manaWar * w.mana;
+        + t.incumbency * w.inc + t.holdPayoff * w.hold + t.manaWar * w.mana + t.utility * w.util;
 }
 
 // A21/A22 for casting: healing is urgent below the horizon, near-worthless
@@ -744,6 +747,60 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
     if (proj.powerBurnedFrac > 0.0f && cand.foeIdx >= 0)
         terms.manaWar += proj.powerBurnedFrac * MANA_WAR_VALUE_SEC;
 
+    // W5 — the buff/debuff value family (the `utility` term). Hostile
+    // debuffs land on the kill target; the setup value is self, OOC only.
+    // Constants + birth checklist in ArenaBotsPlanLine.h.
+    {
+        float const durSec = float(spec.info->GetMaxDuration()) / 1000.0f;
+        if (cand.foeIdx >= 0)
+        {
+            // heal-denial (MS/Aimed -50%) — job #1 of the MS bot, and the
+            // reason a warrior picks Mortal Strike over a bigger hit.
+            if (spec.healReductionPct > 0.0f)
+                terms.utility += spec.healReductionPct * std::min(durSec, 10.0f) / 10.0f
+                    * HEAL_DENY_VALUE_SEC;
+            // snare — chase-seconds (a snared target is reached sooner, a
+            // snared chaser escaped); capped so a long weak slow can't
+            // outbid a kill.
+            if (spec.snarePct > 0.0f)
+                terms.utility += spec.snarePct
+                    * std::min(durSec, SNARE_DURATION_CAP_SEC) / SNARE_DURATION_CAP_SEC
+                    * SNARE_VALUE_SEC;
+            // disarm — the victim's weapon output removed for the window.
+            if (spec.disarms)
+                terms.utility += std::min(durSec, 10.0f) / 10.0f * DISARM_VALUE_SEC;
+        }
+        // SETUP: a beneficial self-buff / doctrine posture not yet up,
+        // pressed OUT OF COMBAT so it stands before the gates (Fortitude,
+        // aspect, stealth). One-shot — zeroes once the aura is up. The
+        // exclusive-group guard is the run-14 metronome lesson: an aspect
+        // must not flip its sibling off for a fresh +0.6 every tick.
+        // Posture setup only from an UNSHIFTED state — a warrior already in
+        // Battle Stance must not flip to Berserker for a fresh +0.6 (run-14
+        // metronome, OOC edition); a rogue at the gates is in no form, so
+        // stealth still qualifies.
+        bool const postureSetup = spec.HasKind(EffectKind::Posture)
+            && spec.grantsStanceMask && snap.selfStanceMask == 0;
+        if ((spec.selfBuff || postureSetup)
+            && !bot->IsInCombat() && !bot->HasAura(spec.spellId))
+        {
+            // Exclusive-group guard for buffs (aspects share a stack group):
+            // don't credit a buff that would just replace a sibling already
+            // up, or the two oscillate every tick.
+            bool exclusiveConflict = false;
+            if (spec.selfBuff)
+                for (auto const& pair : bot->GetOwnedAuras())
+                    if (sSpellMgr->CheckSpellGroupStackRules(spec.info, pair.second->GetSpellInfo())
+                        != SPELL_GROUP_STACK_RULE_DEFAULT)
+                    {
+                        exclusiveConflict = true;
+                        break;
+                    }
+            if (!exclusiveConflict)
+                terms.utility += SETUP_VALUE_SEC;
+        }
+    }
+
     // 3a. ccDenial, interrupt flavour (finding B7): kicking the cast in
     // progress denies the lockout's actions plus the victim's wasted cast.
     if (spec.HasKind(EffectKind::Interrupt) && cand.foeIdx >= 0
@@ -981,9 +1038,9 @@ std::string LineText(PlanLine const& line)
 std::string TermsText(TermBreakdown const& t)
 {
     return Acore::StringFormat(
-        "terms{{surv:{:+.1f} kill:{:+.1f} cc:{:+.1f} res:{:+.1f} irisk:{:+.1f} pos:{:+.1f} inc:{:+.1f} hold:{:+.1f} mana:{:+.1f}}}",
+        "terms{{surv:{:+.1f} kill:{:+.1f} cc:{:+.1f} res:{:+.1f} irisk:{:+.1f} pos:{:+.1f} inc:{:+.1f} hold:{:+.1f} mana:{:+.1f} util:{:+.1f}}}",
         t.selfSurvival, t.killProgress, t.ccDenial, t.resourceCost,
-        t.interruptRisk, t.positionDeficit, t.incumbency, t.holdPayoff, t.manaWar);
+        t.interruptRisk, t.positionDeficit, t.incumbency, t.holdPayoff, t.manaWar, t.utility);
 }
 
 // The alt's computed why: the term where it loses most to the winner.
@@ -1005,6 +1062,7 @@ char const* WorstDeltaTerm(TermBreakdown const& winner, TermBreakdown const& alt
         { "inc", alt.incumbency - winner.incumbency },
         { "hold", alt.holdPayoff - winner.holdPayoff },
         { "mana", alt.manaWar - winner.manaWar },
+        { "util", alt.utility - winner.utility },
     };
     Pair const* worst = &pairs[0];
     for (Pair const& pair : pairs)
