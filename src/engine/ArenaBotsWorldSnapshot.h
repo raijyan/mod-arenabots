@@ -83,9 +83,12 @@ struct WorldSnapshot
     Foe foes[MAX_UNITS];
     uint8 foeCount = 0;
 
+    // B18: the absorb pool is health ABOVE the bar (Mike: shield ADDS
+    // health above 100%) — it extends the death clock exactly like hp,
+    // but it is never hp: heals still see the true deficit under it.
     [[nodiscard]] float SelfTtdSec() const
     {
-        return selfNetDps > 1.0f ? selfHp / selfNetDps : BIG_TTD_SEC;
+        return selfNetDps > 1.0f ? (selfHp + selfAbsorb) / selfNetDps : BIG_TTD_SEC;
     }
 
     [[nodiscard]] float FoeTtdSec(Foe const& foe) const
@@ -104,7 +107,13 @@ struct WorldSnapshot
         selfCcSec = std::max(0.0f, selfCcSec - dt);
         stayWindowSec = std::max(0.0f, stayWindowSec - dt);
         if (selfNetDps > 0.0f)
-            selfHp = std::max(0.0f, selfHp - selfNetDps * dt);
+        {
+            // B18: incoming eats the absorb pool before the bar.
+            float const dmg = selfNetDps * dt;
+            float const soaked = std::min(selfAbsorb, dmg);
+            selfAbsorb -= soaked;
+            selfHp = std::max(0.0f, selfHp - (dmg - soaked));
+        }
         for (float& ready : specReadySec)
             ready = std::max(0.0f, ready - dt);
         for (float& gate : specGateSec)

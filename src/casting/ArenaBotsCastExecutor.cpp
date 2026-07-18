@@ -11,6 +11,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "StringFormat.h"
+#include "Timer.h"
 
 namespace Arenabots
 {
@@ -89,6 +90,31 @@ void CastExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
         LOG_INFO("arenabots", "{}", line);
         log.Event("CAST", line);
     }
+}
+
+void CastExecutor::Pump(Player* bot, BotOrder& order, FightLog& log)
+{
+    // Aborts are the tick's business (one-shot semantics); an order mid-
+    // abort or already casting has nothing to gain from the fast path.
+    if (!order.cast.active || order.cast.abortCurrent
+        || bot->HasUnitState(UNIT_STATE_CASTING))
+        return;
+
+    uint32 const nowMs = getMSTime();
+    uint32& lastMs = _lastPumpMs[bot->GetGUID()];
+    if (nowMs - lastMs < 10)
+        return;
+
+    // Fire only when the core's own clocks read open — this is what makes
+    // the pump a queue and not a spam loop: between events every call
+    // exits on the GCD check.
+    SpellInfo const* info = sSpellMgr->GetSpellInfo(order.cast.spellId);
+    if (!info || bot->GetGlobalCooldownMgr().GetGlobalCooldown(info) > 0
+        || bot->HasSpellCooldown(order.cast.spellId))
+        return;
+
+    lastMs = nowMs;
+    Execute(bot, order, log);
 }
 
 } // namespace Arenabots

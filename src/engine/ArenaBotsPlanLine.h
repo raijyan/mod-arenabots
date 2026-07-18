@@ -117,7 +117,11 @@ constexpr float SURVIVAL_RELAXED_TTD_SEC = 30.0f;
 // warriors and let Renew lapse until hurt. Sustain cast on a quiet HP
 // bar earns creditable-fraction x this, scaled by contact imminence
 // (the stay-window clock) — anticipation, hinged like everything else.
-constexpr float ANTICIPATION_VALUE_SEC = 6.0f;
+// B18 (run 8): 6.0 under-priced quiet-mode sustain — renew at 72% hp
+// scored ~1.2 and lost to a standing MOVE line's incumbency tie-break for
+// 7.3s. Creditable value is capped by the REAL deficit (plus absorb
+// delta), so raising the weight cannot resurrect B5's full-health spam.
+constexpr float ANTICIPATION_VALUE_SEC = 12.0f;
 constexpr float ANTICIPATION_HORIZON_SEC = 5.0f;
 
 // Finding B11: melee pushback on hard casts — each contact hit adds

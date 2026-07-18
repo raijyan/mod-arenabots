@@ -249,7 +249,10 @@ void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* 
         // emission (their Unit isn't resolved here).
         float const readySec = snap.specReadySec[i];
         float const gateSec = snap.specGateSec[i];
-        bool const now = readySec <= SLOT_SLACK_SEC && gateSec <= 0.02f;
+        // Gate slack = one tick: the order arms slightly early and the
+        // executor's pump (Mike's queue) fires it the millisecond the
+        // aura actually drops — the oracle tolerates the early window.
+        bool const now = readySec <= SLOT_SLACK_SEC && gateSec <= 0.06f;
         float const waitSec = std::max(readySec, gateSec);
         bool const soon = waitSec + snap.nowSec <= PLAN_HORIZON_SEC;
 
@@ -346,10 +349,26 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
         snap.repositionGainSec = 0.0f;
     };
 
+    // B18 bleed ledger (run 8 proved the booked idea necessary): while
+    // dying, every second an action spends is a TTD-second lost, charged
+    // at the urgency rate. Without it the urgency hinge REWARDS delaying
+    // survival casts — a sicker patient prices the same medicine higher,
+    // so [MOVE>shield] beat [shield>MOVE] for 21 straight seconds of
+    // 57%->27% (the B16 postponement shape through the survival term).
+    // Charged on the POST-action state: a cast that stops the bleeding
+    // (heal, absorb, CC silencing hitters) reduces its own charge and
+    // every later slot's — earliness pays exactly the damage not eaten.
+    auto chargeBleed = [&](float dur)
+    {
+        if (snap.selfNetDps > 1.0f)
+            terms.selfSurvival -= SurvivalUrgency(snap.SelfTtdSec()) * dur;
+    };
+
     if (cand.kind == ActKind::MOVE)
     {
         bankMotion();
         float const dur = 1.5f;
+        chargeBleed(dur);
         snap.Advance(dur);
         return dur;
     }
@@ -360,6 +379,7 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
         // planner waits on the named clock (kite-until-the-gate-opens).
         bankMotion();
         terms.holdPayoff -= HOLD_IDLE_RATE * cand.waitSec;
+        chargeBleed(cand.waitSec);
         snap.Advance(cand.waitSec);
         return cand.waitSec;
     }
@@ -416,31 +436,39 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
     if (proj.veto)
     {
         terms.resourceCost -= 0.5f;     // dead lane: keep it out of the argmax
+        chargeBleed(busySec);
         snap.Advance(busySec);
         return busySec;
     }
 
-    float const healMid = (proj.healLo + proj.healHi) * 0.5f + proj.absorb;
     float const dmgMid = (proj.dmgLo + proj.dmgHi) * 0.5f * (1.0f + proj.critChance * 0.5f);
 
     // 1. selfSurvival — delta TTD, urgency-hinged; and (finding B12) an
     // ANTICIPATION credit when the HP bar is quiet but contact is not:
     // shield before the hit, keep the hot rolling — creditable value
     // only (overheal stays worthless), scaled by the stay-window clock.
-    if (healMid > 0.0f && cand.foeIdx < 0)
+    //
+    // Finding B18 (Mike: "it's not a heal"): the absorb is a POOL above
+    // the bar, never hp. The old code wrote proj.absorb into selfHp — the
+    // model believed the shield topped her up, priced it as a heal (fires
+    // at missing hp instead of before damage), and then sat on renew
+    // because the modeled deficit was gone while the real bar had a hole.
+    // absorbGain is the DELTA over the standing pool: refreshing an
+    // unconsumed shield is worth only what it adds.
+    float const healOnly = (proj.healLo + proj.healHi) * 0.5f;
+    float const absorbGain = std::max(0.0f, float(proj.absorb) - snap.selfAbsorb);
+    if ((healOnly > 0.0f || absorbGain > 0.0f) && cand.foeIdx < 0)
     {
-        float const healOnly = (proj.healLo + proj.healHi) * 0.5f;
         float const missing = std::max(0.0f, snap.selfMaxHp - snap.selfHp);
-        float const creditable = std::min(healOnly, missing) + proj.absorb;
+        float const creditable = std::min(healOnly, missing) + absorbGain;
 
         if (snap.selfNetDps > 1.0f)
         {
             float const ttdBefore = snap.SelfTtdSec();
-            float const hpAfter = std::min(snap.selfMaxHp, snap.selfHp + healMid);
-            float const ttdAfter = hpAfter / snap.selfNetDps;
-            float const gained = std::min(ttdAfter - ttdBefore, 20.0f);
+            snap.selfHp = std::min(snap.selfMaxHp, snap.selfHp + healOnly);
+            snap.selfAbsorb += absorbGain;      // B13: covers later slots' pushback too
+            float const gained = std::min(snap.SelfTtdSec() - ttdBefore, 20.0f);
             terms.selfSurvival += SurvivalUrgency(ttdBefore) * std::max(0.0f, gained);
-            snap.selfHp = hpAfter;
         }
         else if (creditable > 0.0f)
         {
@@ -449,11 +477,8 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
             terms.selfSurvival += creditable / std::max(snap.selfMaxHp, 1.0f)
                 * ANTICIPATION_VALUE_SEC * imminence;
             snap.selfHp = std::min(snap.selfMaxHp, snap.selfHp + healOnly);
+            snap.selfAbsorb += absorbGain;
         }
-
-        // B13: a fresh absorb also covers pushback for LATER slots — the
-        // [Shield>FlashHeal] coupling the plan named from day one.
-        snap.selfAbsorb += proj.absorb;
     }
 
     // 2. killProgress — kill fraction plus the burst-horizon hinge (A20:
@@ -600,11 +625,14 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
     if (cand.specIdx < WorldSnapshot::MAX_SPECS)
     {
         snap.specReadySec[cand.specIdx] = std::max(snap.specReadySec[cand.specIdx], float(cdMs) / 1000.0f);
-        if (!spec.hostile && spec.info->GetMaxDuration() > 0)
+        // Absorb spells are exempt: their refresh is legal while standing
+        // and worth exactly the absorbGain delta (B18).
+        if (!spec.hostile && spec.info->GetMaxDuration() > 0 && !spec.HasKind(EffectKind::Absorb))
             snap.specGateSec[cand.specIdx] = std::max(snap.specGateSec[cand.specIdx],
                 float(spec.info->GetMaxDuration()) / 1000.0f);
     }
 
+    chargeBleed(busySec);
     snap.Advance(busySec);
     return busySec;
 }
@@ -1149,7 +1177,11 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
         Unit* oracleTarget = out.target == bot->GetGUID() ? bot
             : ObjectAccessor::GetUnit(*bot, out.target);
         SpellCastResult const oracle = OracleCheckCast(bot, out.spellId, oracleTarget);
-        if (oracle != SPELL_CAST_OK && oracle != SPELL_FAILED_NOT_READY)
+        // TARGET_AURASTATE joins NOT_READY as an expected early answer:
+        // gate-slack orders arm up to one tick before the blocking aura
+        // (Weakened Soul) drops, and the pump lands them at its exact end.
+        if (oracle != SPELL_CAST_OK && oracle != SPELL_FAILED_NOT_READY
+            && oracle != SPELL_FAILED_TARGET_AURASTATE)
         {
             std::string const miss = Acore::StringFormat("bot={} spell={} result={}",
                 bot->GetName(), out.spellId, uint32(oracle));

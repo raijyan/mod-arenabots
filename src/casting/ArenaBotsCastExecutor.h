@@ -29,6 +29,14 @@ class CastExecutor
 public:
     void Execute(Player* bot, BotOrder& order, FightLog& log);
 
+    // The spell queue, server-side edition (Mike, run-8 review): the brain
+    // tick is a 50ms quantum but the world loop runs ~every ms — an armed
+    // order whose clocks open BETWEEN ticks fires here, the moment the
+    // core's own cooldown/GCD/aura state reads open, instead of waiting
+    // for the next tick (0-50ms shaved off every cast). Pre-checks keep
+    // it near-free between events; aborts stay tick-owned.
+    void Pump(Player* bot, BotOrder& order, FightLog& log);
+
 private:
     // Last cast result per bot (+1 so "never cast" differs from result 0) —
     // the executor logs result transitions, not per-tick retries.
@@ -42,6 +50,7 @@ private:
         uint32 result = 0;
     };
     std::unordered_map<ObjectGuid, LastCast> _lastResult;
+    std::unordered_map<ObjectGuid, uint32> _lastPumpMs;
 };
 
 } // namespace Arenabots

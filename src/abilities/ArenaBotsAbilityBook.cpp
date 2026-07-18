@@ -369,8 +369,10 @@ float AuraGateRemainingSec(AbilitySpec const& spec, Player* self, Unit* target)
                 gate = std::max(gate, float(std::max(0, aura->GetDuration())) / 1000.0f);
 
         // Standing beneficial aura: the refresh unlocks at expiry (don't
-        // clip a running Renew; recast lands the tick it drops).
-        if (!spec.hostile && spec.info->GetMaxDuration() > 0)
+        // clip a running Renew; recast lands the tick it drops). Absorb
+        // spells are EXEMPT (B18): overwriting a part-eaten shield is
+        // legal and worth the absorb delta — only Weakened Soul gates it.
+        if (!spec.hostile && spec.info->GetMaxDuration() > 0 && !spec.HasKind(EffectKind::Absorb))
             if (Aura* aura = target->GetAura(spec.spellId, self->GetGUID()))
                 gate = std::max(gate, float(std::max(0, aura->GetDuration())) / 1000.0f);
     }

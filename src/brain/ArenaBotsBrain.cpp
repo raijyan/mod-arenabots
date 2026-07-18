@@ -29,7 +29,17 @@ void ArenaBrain::Update(uint32 diff)
 
     _timer += diff;
     if (_timer < _tickMs)
+    {
+        // Between ticks: the cast pump (Mike's queue — the world loop runs
+        // ~every ms, so an armed order fires the moment its clocks open
+        // instead of waiting out the tick quantum).
+        for (auto& [guid, state] : _roster)
+            if (state.order.cast.active)
+                if (Player* bot = ObjectAccessor::FindPlayer(guid))
+                    if (bot->IsInWorld() && bot->IsAlive())
+                        _castExec.Pump(bot, state.order, _log);
         return;
+    }
 
     _timer = 0;
     Think();
