@@ -635,9 +635,24 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
         snap.selfX = proj.selfPosAfter.GetPositionX();
         snap.selfY = proj.selfPosAfter.GetPositionY();
         snap.foes[cand.foeIdx].distToSelf = 0.0f;
-        // Post-teleport stay-window: the cheap contact-clock approximation
-        // (plan open question 2 — MovePlanner::ScorePoint is the upgrade).
-        snap.stayWindowSec = 0.0f;
+
+        // B20 (factor 4): post-teleport stay-window = the marched-approach
+        // clock at the LANDING spot — min time for any OTHER enemy to
+        // reach it (travel + their remaining CC). The old hard zero made
+        // every closer read as landing in instant danger, taxing Charge
+        // lines with a positional emergency that usually isn't there.
+        // (The cover-aware MovePlanner score stays the future upgrade.)
+        float window = MoveBudget::FREE_SEC;
+        for (uint8 i = 0; i < snap.foeCount; ++i)
+        {
+            if (i == uint8(cand.foeIdx) || !snap.foes[i].alive)
+                continue;
+            WorldSnapshot::Foe const& other = snap.foes[i];
+            float const dist = std::hypot(other.x - snap.selfX, other.y - snap.selfY);
+            window = std::min(window,
+                std::max(0.0f, dist - MELEE_CONTACT_YD) / std::max(other.runSpeed, 0.1f) + other.ccSec);
+        }
+        snap.stayWindowSec = window;
     }
 
     // The button's own cooldown starts; a projected self-buff also arms
