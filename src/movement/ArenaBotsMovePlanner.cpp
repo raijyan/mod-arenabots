@@ -342,10 +342,11 @@ MoveOrder MovePlanner::Plan(Player* bot, BotState& state, PerceptionView const& 
     state.budget = MoveBudget();
     if (state.directive.objective == Objective::KILL || state.directive.objective == Objective::HIDE)
     {
-        // H2 (band pricing): for a ranged self the stay-window measures
-        // time-to-band-violation — an enemy ENTERING the dead ring — not
-        // time-to-contact; the losing state is the ring itself.
-        float const selfRing = IsRangedAutoFighter(bot) ? DEAD_RING_YD : 0.0f;
+        // H2/M1 (band pricing): for a band-holder (ranged auto OR caster)
+        // the stay-window measures time-to-band-violation — an enemy
+        // ENTERING the dead ring / melee zone — not time-to-contact; the
+        // losing state is the ring itself.
+        float const selfRing = WantsRangeBand(bot) ? DEAD_RING_YD : 0.0f;
         float contact = MoveBudget::FREE_SEC;
         for (UnitTrack const& enemy : view.truth->OpponentsOf(state.team))
         {
@@ -397,12 +398,15 @@ MoveOrder MovePlanner::PlanChase(Player* bot, BotState const& state, Perception 
     float const dist = bot->GetExactDist2d(&target->pos);
     bool const wasHolding = _meleeHold.contains(bot->GetGUID());
 
-    // H2: a ranged auto-fighter's kill-chase holds the BAND, not reach —
-    // the melee planner drove the hunter into its own 0-8y dead ring (the
-    // losing state by definition). Kite leg out when the target closes
-    // through the trigger; approach only to HOLD, and keep approaching
-    // while sight is broken (a band without LoS is no band).
-    if (IsRangedAutoFighter(bot))
+    // H2/M1: a band-holder's kill-chase holds the BAND, not reach — the
+    // melee planner drove the hunter into its own 0-8y dead ring, and a
+    // frost mage clean into the melee it exists to kite (the losing state
+    // by definition for both). Kite leg out when the target closes through
+    // the trigger; approach only to HOLD, and keep approaching while sight
+    // is broken (a band without LoS is no band). A caster's instants land
+    // on the move; its hard casts bid the stay-window (strafe-via-facing is
+    // the remaining M1 refinement — not wired here yet).
+    if (WantsRangeBand(bot))
     {
         if (dist < RANGED_KITE_TRIGGER)
         {

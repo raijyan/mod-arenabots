@@ -41,9 +41,15 @@ namespace Arenabots
 [[nodiscard]] float ClassReachYd(uint8 cls);
 
 // H1: does this bot fight with ranged autos (hunter with a ranged weapon
-// equipped)? Gates the Auto Shot servo, the band-hold chase, and the
-// dead-ring stay-window semantics.
+// equipped)? Gates the gun-specific Auto Shot servo (arm the autorepeat,
+// stutter-step).
 [[nodiscard]] bool IsRangedAutoFighter(Player* player);
+
+// M1: does this bot want the range band at all — a ranged auto OR a caster
+// whose kit reaches out of melee through hard casts? The movement band-hold
+// (hold/kite/never-charge) gates on THIS, so a frost mage kites like the
+// hunter does instead of driving into the melee it is meant to kite.
+[[nodiscard]] bool WantsRangeBand(Player* player);
 
 class CooldownLedger;
 class DRTracker;

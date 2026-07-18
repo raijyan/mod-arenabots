@@ -72,6 +72,37 @@ bool IsRangedAutoFighter(Player* player)
         && player->GetWeaponForAttack(RANGED_ATTACK, true);
 }
 
+// M1: a caster kiter fights at range through HARD casts (frost mage, and
+// any future caster), so it wants the SAME band-hold the hunter's H2 gave
+// the ranged autos — hold the band, kite on contact, never charge to
+// melee. Keyed off the BOOK, not a ranged weapon: a bot marks as a caster
+// kiter when its kit carries a hostile hard cast (baseCastMs > 0) reaching
+// CASTER_HARDCAST_RANGE_YD. Instants (Fire Blast) and PBAoE (Frost Nova)
+// don't qualify — the band exists to protect a hard cast a melee train
+// would otherwise interrupt, not to kite on-the-move spells.
+static constexpr float CASTER_HARDCAST_RANGE_YD = 28.0f;
+
+static bool IsCasterKiter(Player* player)
+{
+    if (!player || IsRangedAutoFighter(player))
+        return false;
+    AbilityBook const* book = BookFor(player);
+    if (!book)
+        return false;
+    for (AbilitySpec const& spec : book->Specs())
+        if (spec.hostile && spec.baseCastMs > 0 && spec.maxRangeYd >= CASTER_HARDCAST_RANGE_YD)
+            return true;
+    return false;
+}
+
+// M1/H2: the union the movement band-hold gates on — every bot whose loss
+// condition is being walked into melee and whose kit reaches out of it.
+// The gun-only Auto Shot servo (brain) still gates on IsRangedAutoFighter.
+bool WantsRangeBand(Player* player)
+{
+    return IsRangedAutoFighter(player) || IsCasterKiter(player);
+}
+
 void Perception::Refresh(Map* map, Roster const& /*roster*/)
 {
     _map = map;
