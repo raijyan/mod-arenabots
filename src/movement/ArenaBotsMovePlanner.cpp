@@ -447,12 +447,36 @@ MoveOrder MovePlanner::PlanChase(Player* bot, BotState const& state, Perception 
             order.dest.Relocate(target->pos.GetPositionX() + target->vx * lead,
                                 target->pos.GetPositionY() + target->vy * lead,
                                 target->pos.GetPositionZ());
+
+            // Run 22 — the CORNER DEADLOCK: a target parked EXACTLY past
+            // a corner gives the lead nothing (v=0), the path terminates
+            // at the corner edge, and he stands one arc-step from sight
+            // forever. Sightless and close = step the tangent instead of
+            // her coordinates; the side is stable per bot so the arc
+            // commits instead of flip-flopping.
+            float const speed2 = target->vx * target->vx + target->vy * target->vy;
+            if (dist <= RANGED_HOLD_RANGE && speed2 < 1.0f)
+            {
+                float dx = target->pos.GetPositionX() - bot->GetPositionX();
+                float dy = target->pos.GetPositionY() - bot->GetPositionY();
+                float const len = std::max(0.1f, std::sqrt(dx * dx + dy * dy));
+                float const side = (bot->GetGUID().GetCounter() & 1) ? 1.0f : -1.0f;
+                order.dest.Relocate(target->pos.GetPositionX() + side * (-dy / len) * 4.0f,
+                                    target->pos.GetPositionY() + side * (dx / len) * 4.0f,
+                                    target->pos.GetPositionZ());
+            }
         }
         return order;    // approach to the band; chase styles are a melee vocabulary
     }
 
     // B9: stand at reach and swing instead of dancing through the target.
-    if (dist <= (wasHolding ? MELEE_RESUME_RANGE : MELEE_HOLD_RANGE))
+    // Run 22 — the CORNER DEADLOCK: 2D distance alone latched the hold
+    // 0.5y from a target parked exactly past a pillar corner, stone
+    // between every swing, forever (dist never exceeded RESUME). A hold
+    // without sight is not a hold — keep the chase order live so the
+    // path wraps the corner.
+    if (dist <= (wasHolding ? MELEE_RESUME_RANGE : MELEE_HOLD_RANGE)
+        && truth.RayLoS(bot->GetPosition(), target->pos))
     {
         _meleeHold.insert(bot->GetGUID());
         order.dest = bot->GetPosition();
