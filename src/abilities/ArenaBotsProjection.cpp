@@ -39,7 +39,7 @@ uint32 PeriodicTicks(SpellInfo const* info, SpellEffectInfo const& effect)
 }
 }
 
-Projection Project(AbilitySpec const& spec, Player* self, Unit* target)
+Projection Project(AbilitySpec const& spec, Player* self, Unit* target, uint8 comboPoints)
 {
     Projection proj;
     proj.selfPosAfter = self->GetPosition();
@@ -70,7 +70,11 @@ Projection Project(AbilitySpec const& spec, Player* self, Unit* target)
         {
             case SPELL_EFFECT_SCHOOL_DAMAGE:
             {
-                int32 const base = effect.CalcValue(self, nullptr, target);
+                // R13: a finisher's per-CP damage lives in the core's
+                // effect handler, not CalcValue — add it here so a 5-CP
+                // Eviscerate prices as a 5-CP one, not a ~1-CP one.
+                int32 const base = effect.CalcValue(self, nullptr, target)
+                    + int32(effect.PointsPerComboPoint * float(comboPoints));
                 uint32 done = self->SpellDamageBonusDone(target, spec.info, uint32(std::max(0, base)),
                     SPELL_DIRECT_DAMAGE, i);
                 done = target->SpellDamageBonusTaken(self, spec.info, done, SPELL_DIRECT_DAMAGE);
@@ -305,7 +309,14 @@ Projection Project(AbilitySpec const& spec, Player* self, Unit* target)
     // is a veto — the engine never wastes a global discovering it.
     if (spec.HasKind(EffectKind::CC) && spec.hostile && target != self)
     {
-        int32 duration = spec.info->GetMaxDuration();
+        // R13: a finisher's CC duration scales min->max by CP/5 (core
+        // CalcSpellDuration) — Kidney is 1s + 1s/CP. GetMaxDuration alone
+        // is the 5-CP value, over-pricing a low-CP stun.
+        int32 const minDur = spec.info->GetDuration();
+        int32 const maxDur = spec.info->GetMaxDuration();
+        int32 duration = (comboPoints > 0 && minDur != maxDur)
+            ? minDur + int32(int64(maxDur - minDur) * comboPoints / 5)
+            : maxDur;
         if (spec.drGroup && duration > 0)
         {
             DiminishingGroup const group = DiminishingGroup(spec.drGroup);

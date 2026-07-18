@@ -86,7 +86,9 @@ Clocks QueryClocks(AbilitySpec const& spec, Player* self, Unit* target, float di
 
 // Computed consequences through the real pipelines. target must be the
 // resolved victim (self for self-casts).
-Projection Project(AbilitySpec const& spec, Player* self, Unit* target);
+// R13: comboPoints scales finisher damage (PointsPerComboPoint) and CC
+// duration (min→max by CP/5). 0 for non-finishers and everyone else.
+Projection Project(AbilitySpec const& spec, Player* self, Unit* target, uint8 comboPoints = 0);
 
 // T3 — allocates a throwaway Spell; finalists only, never in the search.
 SpellCastResult OracleCheckCast(Player* self, uint32 spellId, Unit* target);

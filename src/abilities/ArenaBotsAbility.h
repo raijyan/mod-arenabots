@@ -182,6 +182,10 @@ struct AbilitySpec
     float snarePct = 0.0f;              // MOD_DECREASE_SPEED (Hamstring, Wing Clip, Concussive)
     bool disarms = false;               // MOD_DISARM — the victim's weapon DPS removed
     bool selfBuff = false;              // a beneficial self-buff to camp OOC (Fortitude, aspects, shouts)
+    // R13: combo points a builder awards on its target (ADD_COMBO_POINTS).
+    // The finisher gate (needsComboPoints) reads the MARCHED pool so a
+    // [builder>finisher] line is plannable; Project scales the finisher.
+    uint8 grantsComboPoints = 0;
     uint32 baseCastMs = 0;              // unhastened; QueryClocks recomputes live
     uint32 gcdMs = 0;                   // StartRecoveryTime
     uint32 grantsStanceMask = 0;        // posture: stance bits this cast turns on

@@ -328,7 +328,10 @@ void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* 
             // combo requirement is perfect-info readable — a dodge
             // grants combo points on the victim; TfB-class procs lift
             // it through the same IGNORE_AURASTATE path the core uses.
-            if (spec.needsComboPoints && bot->GetComboPoints(foe.guid) == 0
+            // R13: read the MARCHED pool (snapshot), not live CP — a
+            // follow-up finisher sees the point its slot-1 builder awarded,
+            // so [Backstab>Eviscerate] is finally plannable.
+            if (spec.needsComboPoints && foe.comboPoints == 0
                 && !HasIgnoreAuraState(bot, spec.info, -1))
                 continue;
 
@@ -609,7 +612,9 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
             targetUnit = victim;
             break;
         }
-    Projection const proj = targetUnit ? Project(spec, bot, targetUnit) : Projection{};
+    // R13: the finisher prices at the MARCHED combo pool on its target.
+    uint8 const comboPoints = cand.foeIdx >= 0 ? snap.foes[cand.foeIdx].comboPoints : 0;
+    Projection const proj = targetUnit ? Project(spec, bot, targetUnit, comboPoints) : Projection{};
     if (proj.veto)
     {
         terms.resourceCost -= 0.5f;     // dead lane: keep it out of the argmax
@@ -941,6 +946,18 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
     // State the projection changes beyond numbers: posture, teleports.
     if (spec.grantsStanceMask)
         snap.selfStanceMask = spec.grantsStanceMask;
+
+    // R13: march the combo pool on the target. A finisher consumes it
+    // (priced above at the pre-consume count); a builder awards its points
+    // so a later finisher in the same line sees them.
+    if (cand.foeIdx >= 0)
+    {
+        WorldSnapshot::Foe& foe = snap.foes[cand.foeIdx];
+        if (spec.needsComboPoints)
+            foe.comboPoints = 0;
+        else if (spec.grantsComboPoints > 0)
+            foe.comboPoints = uint8(std::min(5, int32(foe.comboPoints) + int32(spec.grantsComboPoints)));
+    }
     if (proj.distanceClosedYd > 0.0f && cand.foeIdx >= 0)
     {
         // Finding B3: closing distance IS kill progress for a melee — the
@@ -1173,6 +1190,7 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
         foe.distToSelf = bot->GetExactDist2d(&enemy.pos);
         foe.ccSec = float(enemy.ccdRemainingMs) / 1000.0f;
         foe.ccBreakable = enemy.ccdBreakable;
+        foe.comboPoints = bot->GetComboPoints(enemy.guid);   // R13: live CP on this foe
         foe.kickReadySec = enemy.kickReadyInSec;
         foe.closerReadySec = enemy.closerReadyInSec;
         foe.castRemainSec = float(enemy.castRemainMs) / 1000.0f;

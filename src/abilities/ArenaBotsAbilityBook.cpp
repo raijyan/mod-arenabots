@@ -97,6 +97,12 @@ void DeriveEffect(AbilitySpec& spec, Player* owner, uint8 effIndex)
         case SPELL_EFFECT_LEAP_BACK:
             AddKind(spec, EffectKind::Movement);
             break;
+        case SPELL_EFFECT_ADD_COMBO_POINTS:
+            // R13: a builder — the awarded points (Backstab +1, Mutilate
+            // +2). Initiative/Ruthlessness procs are talent extras left to
+            // the live read; the base is the plannable floor.
+            spec.grantsComboPoints = uint8(std::max(0, effect.CalcValue(owner)));
+            break;
         case SPELL_EFFECT_APPLY_AURA:
             switch (effect.ApplyAuraName)
             {

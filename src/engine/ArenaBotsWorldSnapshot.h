@@ -61,6 +61,11 @@ struct WorldSnapshot
         // mechanics — NOT stuns). Valid while ccSec runs; gates the
         // hostile-damage embargo.
         bool ccBreakable = false;
+        // R13: combo points the bot holds ON this foe. Filled live at
+        // build, marched by the beam (a builder increments, a finisher
+        // consumes) so [builder>finisher] plans and the finisher prices
+        // at its real per-CP weight.
+        uint8 comboPoints = 0;
         float kickReadySec = 3600.0f;
         float closerReadySec = 3600.0f;
         float marchedSec = 0.0f;    // extrapolation budget spent
