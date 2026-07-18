@@ -70,7 +70,8 @@ void Perception::Refresh(Map* map, Roster const& /*roster*/)
             && player->GetCurrentSpell(CURRENT_GENERIC_SPELL);
         if (track.castingNow)
         {
-            Spell const* cast = player->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            // Non-const: core GetCastTimeRemaining() is unmarked.
+            Spell* cast = player->GetCurrentSpell(CURRENT_GENERIC_SPELL);
             track.castRemainMs = uint32(std::max(0, cast->GetCastTimeRemaining()));
             // W8/P7: identity, not just existence — the reflect play,
             // landed-only dispels, swap detection and kick-school
