@@ -828,8 +828,13 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
         // and worth exactly the absorbGain delta (B18). Ally-target casts
         // are exempt too — the gate array models the SELF-target aura
         // (renew on the mate must not block renew on self; the mate-side
-        // gate is the live read at enumeration).
-        if (!spec.hostile && spec.info->GetMaxDuration() > 0 && !spec.HasKind(EffectKind::Absorb)
+        // gate is the live read at enumeration). Run 16: HOSTILE duration
+        // spells stamp too — [SW:P>SW:P] credited the full DoT twice (the
+        // [HS>HS] bug's spell twin), and the warriors' Rend result=134
+        // refusals were the server enforcing the same standing-aura rule
+        // the model was missing. Single hostile lane = the focus, so the
+        // per-spec stamp is honest until multi-target DoT spreading.
+        if (spec.info->GetMaxDuration() > 0 && !spec.HasKind(EffectKind::Absorb)
             && cand.allyIdx < 0)
             snap.specGateSec[cand.specIdx] = std::max(snap.specGateSec[cand.specIdx],
                 float(spec.info->GetMaxDuration()) / 1000.0f);
@@ -941,6 +946,12 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
     // snapshot pool, which is exactly what lets a slot-1 Bloodrage unlock
     // a slot-2 Intercept.
     std::span<AbilitySpec const> const specs = book.Specs();
+    // Run 16: hostile aura gates read the FOCUS (a standing SW:P/Rend is
+    // a countdown to refreshability, same clock family as Weakened Soul)
+    // — nullptr only when no focus resolves.
+    Unit* focusUnit = state.directive.focus
+        ? ObjectAccessor::FindPlayer(state.directive.focus)
+        : nullptr;
     for (uint32 i = 0; i < specs.size() && i < WorldSnapshot::MAX_SPECS; ++i)
     {
         uint32 const cdMs = bot->HasSpellCooldown(specs[i].spellId)
@@ -949,7 +960,7 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
         uint32 const gcdMs = bot->GetGlobalCooldownMgr().GetGlobalCooldown(specs[i].info);
         snap.specReadySec[i] = float(std::max(cdMs, gcdMs)) / 1000.0f;
         snap.specGateSec[i] = AuraGateRemainingSec(specs[i], bot,
-            specs[i].hostile ? nullptr : bot);
+            specs[i].hostile ? focusUnit : bot);
     }
 
     for (UnitTrack const& enemy : truth.OpponentsOf(state.team))
@@ -1175,6 +1186,14 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
     float ccPassScore = 0.0f;
     TermBreakdown ccPassTerms;
 
+    // Run 16: when the sorted beam's top-4 are ALL unemittable (racial /
+    // Inner-Focus lines riding banked motion), the old path stalled 500ms
+    // emitting nothing — during HER burst window. The depth-1 MOVE node
+    // is kept aside as the always-emittable fallback: a healer under
+    // fire kites, she does not freeze.
+    Node moveFallback;
+    bool hasMoveFallback = false;
+
     std::vector<Node> beam;
     beam.reserve(cands.size());
     for (Cand const& cand : cands)
@@ -1223,6 +1242,12 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
             || (cand.spec && cand.spec->usableMoving);
         if (freeToMove)
             bestMoving = std::max(bestMoving, node.weighted);
+
+        if (cand.kind == ActKind::MOVE && !cand.spec)
+        {
+            moveFallback = node;
+            hasMoveFallback = true;
+        }
 
         beam.push_back(std::move(node));
     }
@@ -1411,8 +1436,14 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
     uint32 bestIdx = 0;
     while (bestIdx < beam.size() && !emittable(beam[bestIdx]))
         ++bestIdx;
-    bool const noneEmittable = bestIdx >= beam.size();
-    Node const& best = beam[noneEmittable ? 0 : bestIdx];
+    // Run 16: a beam full of unemittable lines falls back to the kept
+    // MOVE node instead of freezing (see moveFallback above). True
+    // noneEmittable — no MOVE evaluated at all — should not happen, but
+    // keeps the old 500ms pacing as the last resort.
+    bool const noneEmittable = bestIdx >= beam.size() && !hasMoveFallback;
+    Node const& best = bestIdx < beam.size() ? beam[bestIdx]
+        : hasMoveFallback ? moveFallback
+        : beam[0];
 
     // CC-PASS tracer (run 11): scream held ~7s past ready with 2-3
     // warriors inside the radius across ~4 silent full searches, and the

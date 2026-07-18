@@ -397,11 +397,15 @@ float AuraGateRemainingSec(AbilitySpec const& spec, Player* self, Unit* target)
             if (Aura* aura = target->GetAura(spec.info->ExcludeTargetAuraSpell))
                 gate = std::max(gate, float(std::max(0, aura->GetDuration())) / 1000.0f);
 
-        // Standing beneficial aura: the refresh unlocks at expiry (don't
-        // clip a running Renew; recast lands the tick it drops). Absorb
-        // spells are EXEMPT (B18): overwriting a part-eaten shield is
-        // legal and worth the absorb delta — only Weakened Soul gates it.
-        if (!spec.hostile && spec.info->GetMaxDuration() > 0 && !spec.HasKind(EffectKind::Absorb))
+        // Standing own aura: the refresh unlocks at expiry (don't clip a
+        // running Renew; recast lands the tick it drops). Run 16 extends
+        // this to HOSTILE duration spells — a standing SW:P/Rend is the
+        // same countdown, and the server enforces it anyway (the
+        // warriors' Rend result=134 refusals). By-caster read: another
+        // priest's SW:P never gates mine. Absorb spells are EXEMPT
+        // (B18): overwriting a part-eaten shield is legal and worth the
+        // absorb delta — only Weakened Soul gates it.
+        if (spec.info->GetMaxDuration() > 0 && !spec.HasKind(EffectKind::Absorb))
             if (Aura* aura = target->GetAura(spec.spellId, self->GetGUID()))
                 gate = std::max(gate, float(std::max(0, aura->GetDuration())) / 1000.0f);
     }

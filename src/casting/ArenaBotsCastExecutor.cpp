@@ -98,8 +98,14 @@ void CastExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
     {
         last.spellId = order.cast.spellId;
         last.result = success ? 0 : uint32(result) + 1;
-        std::string const line = Acore::StringFormat("CAST bot={} spell={} result={}",
+        std::string line = Acore::StringFormat("CAST bot={} spell={} result={}",
             bot->GetName(), order.cast.spellId, uint32(result));
+        // Run 16 (ally lane live): a non-self target is part of the
+        // decision — Mike's eyewitness was the only proof the shield
+        // went to the mate.
+        if (order.cast.target && order.cast.target != bot->GetGUID())
+            if (Unit* targetUnit = ObjectAccessor::GetUnit(*bot, order.cast.target))
+                line += Acore::StringFormat(" tgt={}", targetUnit->GetName());
         LOG_INFO("arenabots", "{}", line);
         log.Event("CAST", line);
     }
