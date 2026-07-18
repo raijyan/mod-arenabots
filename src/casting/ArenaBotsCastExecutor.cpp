@@ -8,6 +8,7 @@
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
+#include "SpellAuraDefines.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "StringFormat.h"
@@ -53,6 +54,19 @@ void CastExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
     if (!target)
         return;
 
+    // Mike (run-8 follow-up): NEVER clip a ticking aura. Orders may arm a
+    // tick early (gate slack + pump), and the core happily accepts a
+    // same-aura refresh — overwriting a Renew 10ms before expiry eats its
+    // final tick to save 10ms. Non-absorb duration spells wait until OUR
+    // standing copy on the target is actually gone; the order stays armed
+    // and the pump lands it milliseconds after the drop. Absorbs refresh
+    // legally through (their gate is Weakened Soul, which the core
+    // enforces at the exact boundary itself).
+    SpellInfo const* info = sSpellMgr->GetSpellInfo(order.cast.spellId);
+    if (info && info->GetMaxDuration() > 0 && !info->HasAura(SPELL_AURA_SCHOOL_ABSORB)
+        && target->GetAura(order.cast.spellId, bot->GetGUID()))
+        return;
+
     // A chasing bot's orientation lags its path on sharp turns and directed
     // casts fail UNIT_NOT_INFRONT (fight-3-1784302101, result 134) — face
     // the target before casting; the brain owns movement, so this is ours
@@ -68,12 +82,11 @@ void CastExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
     // flag outlives StopMoving within the tick) and without the flag the
     // eaten leg was counted as an authority violation (finding B8: three
     // runner reasserts, one per failed-then-retried hard cast).
-    if (SpellInfo const* info = sSpellMgr->GetSpellInfo(order.cast.spellId))
-        if (info->CalcCastTime() > 0)
-        {
-            bot->StopMoving();
-            order.lostControl = true;
-        }
+    if (info && info->CalcCastTime() > 0)
+    {
+        bot->StopMoving();
+        order.lostControl = true;
+    }
 
     SpellCastResult const result = bot->CastSpell(target, order.cast.spellId, false);
 
