@@ -6,6 +6,8 @@
 
 #include "ArenaBotsAbilityBook.h"
 #include "ArenaBotsCoverData.h"
+#include "Item.h"
+#include "ItemTemplate.h"
 #include "Map.h"
 #include "MapCollisionData.h"
 #include "Player.h"
@@ -30,6 +32,21 @@ constexpr float APPROACH_DIST = 2.0f;
 
 // Net-dps window for the death clock.
 constexpr uint32 TTD_WINDOW_MS = 3000;
+
+// N3: the PvP trinket / Medallion spell — "removes all movement-impairing
+// and loss-of-control effects." The one item answer that matters in arena.
+constexpr uint32 PVP_TRINKET_SPELL = 42292;
+
+bool HasPvpTrinketEquipped(Player* player)
+{
+    for (uint8 slot : { EQUIPMENT_SLOT_TRINKET1, EQUIPMENT_SLOT_TRINKET2 })
+        if (Item* item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            if (ItemTemplate const* tmpl = item->GetTemplate())
+                for (uint8 s = 0; s < MAX_ITEM_PROTO_SPELLS; ++s)
+                    if (tmpl->Spells[s].SpellId == int32(PVP_TRINKET_SPELL))
+                        return true;
+    return false;
+}
 }
 
 float ClassReachYd(uint8 cls)
@@ -178,6 +195,21 @@ void Perception::Refresh(Map* map, Roster const& /*roster*/)
                     track.answerReadyInSec = std::min(track.answerReadyInSec, readySec);
             }
             track.closerReady = track.closerReadyInSec <= 0.0f;
+        }
+
+        // N3: the PvP trinket (Medallion, spell 42292) is an ITEM — it
+        // lives in no spellbook, so the ROLE_ANSWER scan above never saw
+        // the universal CC-break that every §5.3.4 CC plan forks on. Its
+        // use registers 42292 on cooldown, readable perfect-info; fold it
+        // into the same answer clock. (The per-lane split — this is a
+        // universal break, not a fear-specific one — is N4's job.)
+        if (HasPvpTrinketEquipped(player))
+        {
+            float const trinketSec = player->HasSpellCooldown(PVP_TRINKET_SPELL)
+                ? float(player->GetSpellCooldownDelay(PVP_TRINKET_SPELL)) / float(IN_MILLISECONDS)
+                : 0.0f;
+            track.answerReadyInSec = std::min(track.answerReadyInSec, trinketSec);
+            track.hasItemBreak = true;
         }
 
         // The death clock: net health-loss rate across TTD_WINDOW_MS. Short

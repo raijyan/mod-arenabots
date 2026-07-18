@@ -96,6 +96,11 @@ struct UnitTrack
     // come online. Forcing-vs-landing CC pricing reads this clock; kits
     // tag the roles. NEVER = no tagged button (or none known).
     float answerReadyInSec = NEVER_SEC;
+    // N3: this unit's answer set includes a universal ITEM break (the PvP
+    // trinket) — distinct from a fear-specific ward. A first slice of the
+    // N4 lane split: a CC plan can read "his break is universal" without
+    // the full per-category clock.
+    bool hasItemBreak = false;
 
     // P4: the mana war — no layer could see power at all. Regen slope
     // and the enemy healer's burn curve build on these.
