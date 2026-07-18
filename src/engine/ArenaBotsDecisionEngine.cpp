@@ -1002,6 +1002,19 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
     for (AuraEffect const* effect : bot->GetAuraEffectsByType(SPELL_AURA_SCHOOL_ABSORB))
         snap.selfAbsorb += float(std::max(0, effect->GetAmount()));
 
+    // Run 18: silence is a GATE CLOCK (B16), never a surprise — Priestie
+    // spent a second proposing shadow/holy casts under a Gag Order silence
+    // (four SILENCED oracle-misses riding the backoff). Kick school-
+    // lockouts already surface through the cooldown read below (core
+    // ProhibitSpellSchool writes real spell cooldowns); only the silence
+    // AURA is invisible to clocks, so it folds into the hard gate and the
+    // plan may hold/reposition for the unlock like any other countdown.
+    float silenceSec = 0.0f;
+    for (AuraType type : { SPELL_AURA_MOD_SILENCE, SPELL_AURA_MOD_PACIFY_SILENCE })
+        for (AuraEffect const* effect : bot->GetAuraEffectsByType(type))
+            if (effect->GetBase()->GetDuration() > 0)
+                silenceSec = std::max(silenceSec, float(effect->GetBase()->GetDuration()) / 1000.0f);
+
     snap.stayWindowSec = state.budget.computedMs ? state.budget.stayWindowSec : MoveBudget::FREE_SEC;
     snap.repositionGainSec = state.budget.repositionGainSec;
 
@@ -1027,6 +1040,8 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
         snap.specReadySec[i] = float(std::max(cdMs, gcdMs)) / 1000.0f;
         snap.specGateSec[i] = AuraGateRemainingSec(specs[i], bot,
             specs[i].hostile ? focusUnit : bot);
+        if (silenceSec > 0.0f && specs[i].info->PreventionType == SPELL_PREVENTION_TYPE_SILENCE)
+            snap.specGateSec[i] = std::max(snap.specGateSec[i], silenceSec);
     }
 
     for (UnitTrack const& enemy : truth.OpponentsOf(state.team))

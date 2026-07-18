@@ -110,6 +110,20 @@ void ArenaBrain::Think()
         if (!bot || !bot->IsInWorld())
             continue;
 
+        // Run 18: the dead don't plan. Only the EXECUTORS were alive-gated,
+        // so Priestie's corpse ran the full beam search for 29 seconds
+        // (planScore ticking, CC-PASS firing on a 0-mana corpse). Orders
+        // clear so nothing stale fires on a resurrect; the tick record
+        // stays — the replay needs the body.
+        if (!bot->IsAlive())
+        {
+            state.order.move.active = false;
+            state.order.cast = CastOrder();
+            if (logging)
+                records.push_back(MakeRecord(bot, state));
+            continue;
+        }
+
         // A drill against a HUMAN runner registers no bot runners, so KILL
         // directives arrive with an empty focus (three warriors idling in
         // the doorway) — and a focus can die mid-match. Resolve to the

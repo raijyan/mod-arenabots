@@ -63,16 +63,22 @@ void CastExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
     // legally through (their gate is Weakened Soul, which the core
     // enforces at the exact boundary itself).
     SpellInfo const* info = sSpellMgr->GetSpellInfo(order.cast.spellId);
-    if (info && info->GetMaxDuration() > 0 && !info->HasAura(SPELL_AURA_SCHOOL_ABSORB)
-        && target->GetAura(order.cast.spellId, bot->GetGUID()))
+    if (!info)
         return;
 
-    // A chasing bot's orientation lags its path on sharp turns and directed
-    // casts fail UNIT_NOT_INFRONT (fight-3-1784302101, result 134) — face
-    // the target before casting; the brain owns movement, so this is ours
-    // to fix.
-    if (target != bot)
-        bot->SetFacingToObject(target);
+    // Run 18: the tick path pressed during its own GCD — twelve NOT_READY
+    // fails, each one a fresh-emitted order whose 50ms-old predecessor had
+    // already triggered the GCD. The engine's emission slack is the PUMP's
+    // queue to absorb, and a blind press is worse than noise: the plant
+    // below stopped a moving runner for a cast that could not fire. Mirror
+    // the pump's clocks-open gate; the order stays armed.
+    if (bot->GetGlobalCooldownMgr().GetGlobalCooldown(info) > 0
+        || bot->HasSpellCooldown(order.cast.spellId))
+        return;
+
+    if (info->GetMaxDuration() > 0 && !info->HasAura(SPELL_AURA_SCHOOL_ABSORB)
+        && target->GetAura(order.cast.spellId, bot->GetGUID()))
+        return;
 
     // Cast-time spells interrupt on movement: plant first. The move
     // executor holds while UNIT_STATE_CASTING and forgives the resume, so
@@ -81,11 +87,28 @@ void CastExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
     // a first attempt can still fail SPELL_FAILED_MOVING (the movement
     // flag outlives StopMoving within the tick) and without the flag the
     // eaten leg was counted as an authority violation (finding B8: three
-    // runner reasserts, one per failed-then-retried hard cast).
-    if (info && info->CalcCastTime() > 0)
+    // runner reasserts, one per failed-then-retried hard cast). Channels
+    // count too (run 18: Penance pressed on the run — CalcCastTime reads
+    // 0 for every channel, so the plant never fired and the cast died
+    // SPELL_FAILED_MOVING).
+    if (info->CalcCastTime() > 0 || (info->IsChanneled() && info->GetMaxDuration() > 0))
     {
         bot->StopMoving();
         order.lostControl = true;
+    }
+
+    // A chasing bot's orientation lags its path on sharp turns and directed
+    // casts fail UNIT_NOT_INFRONT (fight-3-1784302101, result 134) — face
+    // the target before casting; the brain owns movement, so this is ours
+    // to fix. Run 18: core SetFacingToObject silently no-ops while MOVING
+    // ("never face when already moving"), which is exactly when a fleeing
+    // caster needs it — every surviving 134 was a mid-move press. SetInFront
+    // writes the orientation the cast check reads regardless of movement;
+    // the spline call stays for the client-visible turn once planted.
+    if (target != bot)
+    {
+        bot->SetInFront(target);
+        bot->SetFacingToObject(target);
     }
 
     SpellCastResult const result = bot->CastSpell(target, order.cast.spellId, false);
