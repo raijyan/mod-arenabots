@@ -189,6 +189,16 @@ constexpr float CLOSER_VALUE_CAP_SEC = 4.0f;
 constexpr float CC_IMMINENCE_HORIZON_SEC = 5.0f;
 constexpr float CC_IMMINENCE_FLOOR = 0.2f;
 
+// P12: forcing-vs-landing. A CC landed while the victim's break (trinket /
+// Fear Ward / WotF) is UP does not disable for its full duration — a bot
+// presses the answer on the same tick. It is a FORCING cast: it baits a
+// ~2-min cooldown so the NEXT CC lands, so it keeps a fraction of the
+// landed value (never zero — a hard veto would deadlock, since the answer
+// is forever "ready" if nothing ever spends it — the liveness rule). Once
+// the answer is on cooldown the same CC prices at full LANDING value.
+constexpr float ANSWER_READY_SEC = 1.0f;    // answer counts as up if it comes online within this
+constexpr float FORCING_CC_FRAC = 0.35f;    // fraction of landed value a forced (baited) CC keeps
+
 // resourceCost: spend x scarcity (hinged on the pool fraction left).
 constexpr float RESOURCE_SCARCITY_WEIGHT = 2.0f;
 

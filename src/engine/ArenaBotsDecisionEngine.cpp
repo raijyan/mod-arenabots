@@ -841,12 +841,27 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
         {
             if (ccSec <= 0.0f)
                 return;
-            terms.ccDenial += ccSec * ThreatImminence(foe);
+            // P12: forcing-vs-landing. If this foe's break is up AND it
+            // covers this mechanic, the CC is forced (baited), not landed —
+            // it keeps FORCING_CC_FRAC of the value (burns their cooldown so
+            // the next one lands) and does NOT remove them from the incoming
+            // rate (they answer on the same tick). A universal item break
+            // (trinket) covers anything; a spell answer (Fear Ward / WotF)
+            // is treated as fear-family only. N4's per-lane clock is the
+            // exact category split; this is the unit-level first slice.
+            constexpr uint64 WARD_FORCEABLE = (1ULL << MECHANIC_FEAR)
+                | (1ULL << MECHANIC_HORROR) | (1ULL << MECHANIC_CHARM)
+                | (1ULL << MECHANIC_SLEEP);
+            bool const answerCovers = foe.answerUniversal
+                || (spec.mechanicMask & WARD_FORCEABLE);
+            bool const forced = foe.answerReadySec <= ANSWER_READY_SEC && answerCovers;
+            float const answerFactor = forced ? FORCING_CC_FRAC : 1.0f;
+            terms.ccDenial += ccSec * ThreatImminence(foe) * answerFactor;
             // H2: a shooter with sight inside his reach is dealing, so
             // stopping him counts — same rule the melee-contact check has.
             bool const dealing = foe.distToSelf <= MELEE_CONTACT_YD
                 || (foe.reachYd > MELEE_CONTACT_YD && foe.losToSelf && foe.distToSelf <= foe.reachYd);
-            if (foe.ccSec <= 0.05f && dealing)
+            if (foe.ccSec <= 0.05f && dealing && !forced)
                 stoppedDps += MELEE_HITTER_FRAC_PER_SEC * snap.selfMaxHp;
             foe.ccSec = std::max(foe.ccSec, ccSec);
             // R14: a PLANNED breakable CC stamps the advanced snapshot
@@ -1199,6 +1214,8 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
         foe.ccSec = float(enemy.ccdRemainingMs) / 1000.0f;
         foe.ccBreakable = enemy.ccdBreakable;
         foe.comboPoints = bot->GetComboPoints(enemy.guid);   // R13: live CP on this foe
+        foe.answerReadySec = enemy.answerReadyInSec;          // P12: forcing-vs-landing CC clock
+        foe.answerUniversal = enemy.hasItemBreak;             // N3: a trinket in the answer set clears any mechanic
         foe.kickReadySec = enemy.kickReadyInSec;
         foe.closerReadySec = enemy.closerReadyInSec;
         foe.castRemainSec = float(enemy.castRemainMs) / 1000.0f;

@@ -66,6 +66,13 @@ struct WorldSnapshot
         // consumes) so [builder>finisher] plans and the finisher prices
         // at its real per-CP weight.
         uint8 comboPoints = 0;
+        // P12: seconds until this foe's ROLE_ANSWER break comes online (Fear
+        // Ward / trinket / WotF — the min over its answer set). CC pricing
+        // forks on it: a disable landed while the answer is UP is a FORCING
+        // cast (baits the break, priced down but never zero — the liveness
+        // rule), one landed while it is DOWN is a LANDING cast at full value.
+        float answerReadySec = 3600.0f;
+        bool answerUniversal = false;   // N3: the answer set includes an ITEM break (trinket) — clears any mechanic, not just fear
         float kickReadySec = 3600.0f;
         float closerReadySec = 3600.0f;
         float marchedSec = 0.0f;    // extrapolation budget spent
@@ -186,6 +193,7 @@ struct WorldSnapshot
             float const freeDt = std::max(0.0f, dt - foe.ccSec);
             foe.ccSec = std::max(0.0f, foe.ccSec - dt);
             foe.kickReadySec = std::max(0.0f, foe.kickReadySec - dt);
+            foe.answerReadySec = std::max(0.0f, foe.answerReadySec - dt);
             foe.closerReadySec = std::max(0.0f, foe.closerReadySec - dt);
             foe.castRemainSec = std::max(0.0f, foe.castRemainSec - dt);
             if (foe.netDps > 0.0f)
