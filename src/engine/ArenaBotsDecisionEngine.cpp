@@ -934,7 +934,29 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
     int64 const searchStart = NowUs();
     bool const explain = ExplainRequests().erase(bot->GetGUID()) > 0;
     TermWeights const weights = WeightsFor(state.directive.objective);
-    WorldSnapshot const root = BuildSnapshot(bot, state, *view.truth, *book);
+    WorldSnapshot root = BuildSnapshot(bot, state, *view.truth, *book);
+
+    // B24 (run 12, the back-to-back Flash Heals): inside the pre-queue
+    // window the in-flight cast is COMMITTED — it lands before anything
+    // planned here can start, so the plan must see its landing. Without
+    // this the decide 50ms before completion priced the follow-up on the
+    // stale bar (0.65 when the finishing heal made it 0.83) and ordered
+    // a second Flash Heal that completed at 100% as pure overheal, mana
+    // gone. Same model class as B18: banked survival the bar doesn't
+    // show yet. ONLY inside the pre-queue window: at a mid-cast decide
+    // the abort is still live, and a challenger that wins the abort-
+    // compare cancels this very heal — banking it there would hand every
+    // alternative the heal it is about to kill (B10's rigged compare,
+    // inverted). Self-target scope for now (ally lanes arrive with W9).
+    if (casting && castRemainSec * 1000.0f <= float(DECIDE_EDGE_MS))
+        if (AbilitySpec const* inFlight = SpecByResolved(*book, standing.castSpellId))
+            if (!inFlight->hostile && current->m_targets.GetUnitTarget() == bot)
+            {
+                Projection const proj = Project(*inFlight, bot, bot);
+                if (!proj.veto)
+                    root.selfHp = std::min(root.selfMaxHp,
+                        root.selfHp + (proj.healLo + proj.healHi) * 0.5f);
+            }
 
     // B16: arm the next unlock edge — the earliest own-button clock
     // (cooldown or aura gate) still running. The gap between full

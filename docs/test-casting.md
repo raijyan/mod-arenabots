@@ -50,7 +50,14 @@ python3 tools/regression_hide_nearest.py <log> # movement must stay green
 
 Reported (compare against the baseline once frozen):
 
-- flash-heal starts / contact-within-cast / abort count
+- flash-heal starts / contact-within-cast / abort count / back-to-back
+  doubles (run 12, finding B24: the pre-queue decide fired 50ms before a
+  Flash Heal completed and priced the follow-up on the stale bar —
+  top-off doubles landed at 98-100% as pure overheal. The in-flight cast
+  is now banked into the planning root inside the pre-queue window ONLY
+  — at a mid-cast decide the abort is still live and banking the heal a
+  challenger would cancel rigs the abort-compare. Expect ~0 doubles;
+  crit variance keeps this reported, not failed)
 - closer casts, pummel casts (kick pressure exists BECAUSE the warrior
   decls now include Pummel — without it S2/S3's kick halves are vacuous)
 - kiting ticks (stay < 1.2s) and PLAN lines ending in MOVE

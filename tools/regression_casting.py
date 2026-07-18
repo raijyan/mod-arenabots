@@ -169,7 +169,13 @@ def main():
                     eaten_priced += 1
                 else:
                     fails.append(f"S2/S3 ATE THE {what.upper()} UNPRICED: Flash Heal at t={t}, {what} landed t={hit}, no abort, irisk 0.0 in plan")
-    reports.append(f"flash-heal starts {len(flashes)} (tight-window {tight}), punished-within-cast {doomed} (priced-gamble {eaten_priced}), aborts {len(aborts)}")
+    # B24 telemetry (run 12): back-to-back flash starts — the pre-queue
+    # decide planning on the stale bar ordered top-off doubles that landed
+    # at 98-100% as overheal. Reported, not failed (crit variance makes
+    # some overheal unavoidable); expect ~0 after the in-flight bank.
+    ok_flash = sorted(t for t, _, _ in flashes)
+    doubles = sum(1 for a, b in zip(ok_flash, ok_flash[1:]) if b - a <= 25)
+    reports.append(f"flash-heal starts {len(flashes)} (tight-window {tight}), punished-within-cast {doomed} (priced-gamble {eaten_priced}), aborts {len(aborts)}, back-to-back doubles {doubles}")
 
     # --- scenario 4: closers vs the scream — a charge that lands and is
     # answered by the caster being feared within 1s means the engine charged
