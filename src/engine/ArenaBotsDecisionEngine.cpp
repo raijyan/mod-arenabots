@@ -259,6 +259,14 @@ void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* 
             continue;
         if (!StanceAllows(spec, snap.selfStanceMask))
             continue;
+        // W6: the spell needs a weapon/shield class the bot has not
+        // equipped (Shield Wall/Block on a 2H arms warrior). The core's
+        // own authority — without it these enumerated, W5's SETUP made
+        // them win whenever the warrior dropped combat, and they spammed
+        // the oracle (run: 482 EQUIPPED_ITEM_CLASS misses, Shield Wall and
+        // Shield Block ping-ponging past the single-slot refusal backoff).
+        if (!bot->HasItemFitToSpellRequirements(spec.info))
+            continue;
         // Don't re-PREP a posture already standing (it burns the GCD for
         // literally nothing — observed live, finding B2).
         if (spec.grantsStanceMask && (spec.grantsStanceMask & snap.selfStanceMask))
