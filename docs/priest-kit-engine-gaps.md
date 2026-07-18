@@ -216,13 +216,14 @@ scheduled-cast primitive with **N5**.
 ## P12 — the answer economy: pricing and forks (remainder)
 
 The surface is live: `ROLE_ANSWER` decls feed `answerReadyInSec` (the
-kit tags Fear Ward + EMFH). Still missing: plan-level forks on answer
-state (§5.3.4 trinket forks), forcing-vs-landing spend pricing (the
-liveness rule — every "never X while answer ready" veto needs a
-forcing path or it deadlocks), and predictive Fear Ward (T-minus-4s of
-the enemy fear setup — also blocked on **N5**'s scheduled cast). The
-clock itself has two structural limits: **N3** (item answers
-invisible) and **N4** (no lane dimension).
+kit tags Fear Ward + EMFH), and **forcing-vs-landing CC pricing now reads
+it** — a disable landed while the break is up keeps only `FORCING_CC_FRAC`
+of its value (baits the cooldown, never vetoed — the liveness rule holds).
+Still missing: plan-level forks on answer state (§5.3.4 trinket forks —
+choosing the *line* off the break, not just discounting a term), and
+predictive Fear Ward (T-minus-4s of the enemy fear setup — blocked on
+**N5**'s scheduled cast). The pricing is unit-level; its exact category
+resolution is **N4** (no ward-vs-trinket lane dimension yet).
 
 ---
 

@@ -50,8 +50,9 @@ W1):
 | Racial | Every Man for Himself (59752) |
 
 † decl'd but blocked-in-a-remainder (sits dark): Intervene → W11/N1;
-Shattering Throw → W12; Shield Wall/Block/Bash + Spell Reflection → W6;
-Berserker Rage → W13 (+W5/W7).
+Shattering Throw → W12; Shield Wall/Block/Bash + Spell Reflection → W6.
+Berserker Rage now has a live engine fear-break (W13 landed); it only
+awaits pre-fear posture anticipation to fire in practice.
 ‡ Revenge is the audit's new decl and the live W3-remainder example
 (see below).
 
@@ -176,10 +177,10 @@ Shield Wall/Reflect, exactly the stance-dance machinery generalized).
 `PlanLegacy` early-returns on `UNIT_STATE_LOST_CONTROL`, so in legacy
 mode no entry can fire while CC'd — the exact shape of finding 135
 (EMFH), one layer up. It blocks the warrior's EMFH entry and the
-Berserker Rage fear-break (W13 blocks the latter on the engine path
-too). Fix: the legacy walk adopts the executor's per-spell gate —
-ideally the same derived-spec consult W13 asks for, so it's written
-once. Note also the game rule: stances can't be swapped while feared, so
+Berserker Rage fear-break. Fix: the legacy walk adopts the executor's
+per-spell gate — ideally the same `DeriveImmunityPurgeLift` consult W13
+landed (engine path now live), so it's written once. Note also the game
+rule: stances can't be swapped while feared, so
 BR only breaks fear if the warrior is *already* in Berserker — pre-fear
 posture anticipation (enemy fear imminence is already a ledger clock) is
 a planner feature worth booking.
@@ -230,33 +231,6 @@ immunity deliberately; the engine path needs the same: a semantics bit
 (`SEM_PIERCES_IMMUNITY`-class) or a derived "dispels invulnerability"
 fact that suppresses the Project veto for this spell family.
 
-## W13 — the immunity-purge cast lift is missing from ALLOW_WHILE_* — Berserker Rage has no live path (refresh finding, core+DBC-verified)
-
-Core `Spell::CheckCasterAuras` allows casting UNDER a control effect
-when the spell itself purges it: `SPELL_ATTR1_IMMUNITY_PURGES_EFFECT` +
-the spell's `SPELL_AURA_MECHANIC_IMMUNITY` effects covering the
-preventing mechanic (plus a hardcoded trinket/EMFH id list). **Berserker
-Rage rides exactly this path** — it has `IMMUNITY_PURGES_EFFECT`
-(Ex1=0x8000) and fear/sap/incap mechanic immunity, but **zero ATTR5
-ALLOW_WHILE_* bits** (Ex5=0x0). Consequently:
-
-- the derived `allowWhileFeared` (attrs + SEM only) says BR is NOT
-  castable while feared → enumeration's control gate skips it;
-- the **executor's lost-control gate reads raw DBC attrs** (not even the
-  spec's SEM lifts) → it refuses the cast at the last mile regardless.
-
-So the class's fear-break has no live path on any route (with W5 and W7
-this is three independent blockers). The SEM_ALLOW_WHILE_STUNNED bit is
-too coarse to patch it kit-side: it forces all three states, and BR
-genuinely cannot be cast while stunned — the fix wants per-mechanic
-derivation: `allowWhileFeared |= IMMUNITY_PURGES_EFFECT && mechanic
-immunity ∩ {fear}`, same for sap/incap/stun analogs, mirrored in ONE
-place (the spec) that the executor gate then consults instead of raw
-attrs. (EMFH is fine as-is: DBC carries stunned/fleeing/confused ATTR5
-bits — verified 0x00060008.)
-
----
-
 ## Tier list for the engine session (what to drain first)
 
 1. **W5 — buff/debuff value terms.** The headline: MS's healing debuff
@@ -265,9 +239,7 @@ bits — verified 0x00060008.)
    chase-seconds snare term are the two biggest single wins.
 2. **W6 — weapon-swap action.** Unblocks four decl'd-but-dark buttons
    (Shield Wall/Block/Bash, Spell Reflection) — "half the class" (§5).
-3. **W13 — immunity-purge cast lift.** Small, self-contained; gives
-   Berserker Rage (and future racial fear-breaks) a live path.
-4. **W3-remainder — derive `CasterAuraState`.** Makes Revenge fire
+3. **W3-remainder — derive `CasterAuraState`.** Makes Revenge fire
    cleanly and kills its speculative-dance edge; also unblocks a future
    Revenge-heavy prot flavor.
 5. **W12 — pierces-immunity fact.** One bit; unblocks Shattering Throw's
@@ -289,8 +261,10 @@ cadence, HS at swing cadence, MODEL-DIVERGE 0). Watchlist:
 - Reflect stays silent ("no-shield") until W6; when a shield build ever
   runs it, verify the castTargetGuid discrimination against a partner-
   aimed cast (the fake-cast-immunity claim).
-- Berserker Rage: expect zero fires on every path (W13 + W5 + W7). Any
-  BR cast in a log means one of those moved without the doc updating.
+- Berserker Rage: the engine-path fear-break is live (W13). Expect a fire
+  only when the warrior is *already* in Berserker stance and feared (no
+  stance-swap under fear) and a planner elects it — pre-fear posture
+  anticipation is still unbuilt, so absent that setup it stays dark.
 - Revenge (new decl): expect legacy-path fires only in Defensive soak
   with the DEFENSE proc up. On the engine path expect occasional
   `SPELL_FAILED_CASTER_AURASTATE` ORACLE-MISS + backoff, and watch for
