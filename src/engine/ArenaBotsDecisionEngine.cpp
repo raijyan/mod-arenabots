@@ -330,25 +330,43 @@ void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* 
 // the action's term contributions. Returns the action's duration.
 float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdown& terms)
 {
-    if (cand.kind == ActKind::MOVE)
+    // Mike (run-7 review): movement is the BACKGROUND, not a slot. In one
+    // action frame the bot can be moving AND pressing instants/off-GCD
+    // buttons; only a stationary hard cast pauses the mover. So every
+    // line that stays free to move — MOVE itself, HOLDs, moving-usable
+    // CAST/PREPs — banks the reposition gain; the fictitious "cast OR
+    // move" choice was the structural root of the B16 postponement
+    // (MOVE-gain repeatedly outbid casts it never actually excluded).
+    // Stationary casts alone forfeit the gain, which is their true
+    // opportunity cost and what the CastBid handshake prices.
+    auto bankMotion = [&]
     {
-        // Yield the slot to movement: earn what repositioning buys.
         terms.positionDeficit += snap.repositionGainSec * MOVE_GAIN_WEIGHT;
-        float const dur = 1.5f;
         snap.stayWindowSec += snap.repositionGainSec;
         snap.repositionGainSec = 0.0f;
+    };
+
+    if (cand.kind == ActKind::MOVE)
+    {
+        bankMotion();
+        float const dur = 1.5f;
         snap.Advance(dur);
         return dur;
     }
 
     if (cand.kind == ActKind::HOLD)
     {
+        // Holds run, they don't stand: the mover keeps working while the
+        // planner waits on the named clock (kite-until-the-gate-opens).
+        bankMotion();
         terms.holdPayoff -= HOLD_IDLE_RATE * cand.waitSec;
         snap.Advance(cand.waitSec);
         return cand.waitSec;
     }
 
     AbilitySpec const& spec = *cand.spec;
+    if (spec.usableMoving)
+        bankMotion();
     float const castSec = float(spec.info->CalcCastTime(bot)) / 1000.0f;
 
     // Finding B11: melee pushback makes the REAL plant longer than the
@@ -971,6 +989,11 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
         {
             TermBreakdown real = line.terms;
             real.incumbency = 0.0f;
+            // Banked background motion is the MOVER's value, not the
+            // cast's — without this, any zero-value instant rides the
+            // reposition gain over the gate (B5's spam, moving edition).
+            // Genuine cast-side position charges are negative and stay.
+            real.positionDeficit = std::min(real.positionDeficit, 0.0f);
             if (Weighted(real, weights) <= REAL_VALUE_EPS_SEC)
             {
                 // Cooldown-light postures may still camp (Battle Stance

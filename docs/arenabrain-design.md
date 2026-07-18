@@ -129,6 +129,23 @@ line says which entry fired and why the ones above it didn't. The class guides
 in `docs/` (priest, frost mage, sub rogue) are the source material for these
 lists.
 
+**Gate-5 addendum (2026-07-18) — the decision engine's concurrency doctrine.**
+The priority list above survives only as the `SearchDepth=0` ablation; live
+casting is the depth-2 plan-line engine (`src/engine/`). Its time model must
+match the game's, and the game's is: **movement is the background, not an
+action**. One action frame = a movement vector + at most one GCD press + any
+number of off-GCD presses (stance swaps, Charge — `gcdMs` derives 0 from DBC).
+In the engine that means: MOVE/HOLD slots and moving-usable CAST/PREP slots all
+bank the reposition gain (the mover keeps working underneath them); only a
+STATIONARY hard cast forfeits it, which is exactly the opportunity cost the
+CastBid handshake prices against the MovePlanner's stay-window. A MOVE slot is
+just "no button worth pressing". Aura gates and cooldowns are CLOCKS on the
+snapshot (never binary filters), so a gated cast is plannable as
+`[hold(gate)>cast]` and fires on the first tick the gate confirms open.
+Deferred CC pays a delay cost (value x (1 - start/duration)) — anything
+deliverable now-or-later without a delay cost gets postponed forever by the
+argmax (finding B16).
+
 ### 4c. Targeting / CC / cooldowns — the team layer
 Kept in concept from the old ArenaBrain: phase machine (OPENER→NEUTRAL→
 KILL_WINDOW→TURTLE→RESET), focus selection with immunity vetoes, DR-aware CC
