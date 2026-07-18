@@ -190,7 +190,13 @@ void AbilityBook::Build(Player* owner, std::span<AbilityDecl const> decls)
         spec.powerType = Powers(info->PowerType);
         spec.powerCost = uint32(std::max(0, info->CalcPowerCost(owner, spec.school)));
         spec.minRangeYd = info->GetMinRange(false);
-        spec.maxRangeYd = info->GetMaxRange(false);
+        // PA5: pass the owner so SPELLMOD_RANGE talent/glyph modifiers land —
+        // without it Enlightened Judgements (JoJ 10y→40y) and Glyph of Hammer
+        // of Justice (10y→15y) read their base range and get gated out at
+        // exactly the distances the talent exists to cover. Mirrors core
+        // Spell::CheckRange, which passes the caster to GetMaxRange too. (Min
+        // range takes no caster on this core — SPELLMOD_RANGE only mods max.)
+        spec.maxRangeYd = info->GetMaxRange(false, owner);
         for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
             if (info->Effects[i].RadiusEntry)
                 spec.aoeRadiusYd = std::max(spec.aoeRadiusYd, info->Effects[i].CalcRadius(owner));
