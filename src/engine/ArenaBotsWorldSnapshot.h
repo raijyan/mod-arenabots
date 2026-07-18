@@ -71,8 +71,14 @@ struct WorldSnapshot
     float stayWindowSec = 3600.0f;
     float repositionGainSec = 0.0f;
 
-    // Own book clocks, indexed like AbilityBook::Specs().
+    // Own book clocks, indexed like AbilityBook::Specs(). readySec is the
+    // SOFT clock (cooldown/GCD — emission slack tolerated, the server
+    // queues); gateSec is the HARD clock (B16/Mike: aura gates as CLOCKS,
+    // not filters — a standing Renew or Weakened Soul is a countdown to
+    // castability, and the plan may hold/position for the unlock). A cast
+    // fires the first tick its gate reads open — never speculatively.
     float specReadySec[MAX_SPECS] = {};
+    float specGateSec[MAX_SPECS] = {};
 
     Foe foes[MAX_UNITS];
     uint8 foeCount = 0;
@@ -101,6 +107,8 @@ struct WorldSnapshot
             selfHp = std::max(0.0f, selfHp - selfNetDps * dt);
         for (float& ready : specReadySec)
             ready = std::max(0.0f, ready - dt);
+        for (float& gate : specGateSec)
+            gate = std::max(0.0f, gate - dt);
 
         for (uint8 i = 0; i < foeCount; ++i)
         {

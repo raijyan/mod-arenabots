@@ -11,6 +11,7 @@
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "SpellAuraDefines.h"
+#include "SpellAuras.h"
 #include "SpellDefines.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -342,6 +343,41 @@ char const* CheckT2(AbilitySpec const& spec, Player* self, Unit* target, Percept
 // The DBC aura gates (Weakened Soul blocking PW:Shield is
 // ExcludeTargetAuraSpell = 6788 — data, not even a script). Split from
 // positional T2 so self-casts get them too.
+// B16/Mike: the same gates as CLOCKS — seconds until they open (0 = open
+// now). Blocking-aura gates count down with the aura; required-aura gates
+// have no ETA and return the NEVER sentinel. The engine folds this into
+// the snapshot so a gated cast stays a candidate ("renew unlocks in 2.6s
+// — hold for it, fire on the tick it opens") instead of vanishing, which
+// is what left her planning [MOVE>MOVE] with fear parked in slot 2.
+float AuraGateRemainingSec(AbilitySpec const& spec, Player* self, Unit* target)
+{
+    constexpr float NEVER_SEC = 3600.0f;
+    float gate = 0.0f;
+
+    if (spec.info->CasterAuraSpell && !self->HasAura(spec.info->CasterAuraSpell))
+        return NEVER_SEC;
+    if (spec.info->ExcludeCasterAuraSpell)
+        if (Aura* aura = self->GetAura(spec.info->ExcludeCasterAuraSpell))
+            gate = std::max(gate, float(std::max(0, aura->GetDuration())) / 1000.0f);
+
+    if (target)
+    {
+        if (spec.info->TargetAuraSpell && !target->HasAura(spec.info->TargetAuraSpell))
+            return NEVER_SEC;
+        if (spec.info->ExcludeTargetAuraSpell)
+            if (Aura* aura = target->GetAura(spec.info->ExcludeTargetAuraSpell))
+                gate = std::max(gate, float(std::max(0, aura->GetDuration())) / 1000.0f);
+
+        // Standing beneficial aura: the refresh unlocks at expiry (don't
+        // clip a running Renew; recast lands the tick it drops).
+        if (!spec.hostile && spec.info->GetMaxDuration() > 0)
+            if (Aura* aura = target->GetAura(spec.spellId, self->GetGUID()))
+                gate = std::max(gate, float(std::max(0, aura->GetDuration())) / 1000.0f);
+    }
+
+    return gate;
+}
+
 char const* CheckAuraGates(AbilitySpec const& spec, Player* self, Unit* target)
 {
     if (spec.info->CasterAuraSpell && !self->HasAura(spec.info->CasterAuraSpell))

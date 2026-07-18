@@ -209,6 +209,28 @@ def main():
             if worst >= WEDGE_TICKS:
                 fails.append(f"S6 SWINGS NOT FIRING: {name} all gates green, timer pinned ready {worst / TICKS_PER_SEC:.1f}s straight")
 
+    # --- scenario 7: the held fear (finding B16, run 7) — scream off
+    # cooldown with 2+ un-feared enemies inside the radius, continuously,
+    # for 5s+ without casting it. Within-horizon planning gave deferred CC
+    # full value, so slot-1 MOVE-gain postponed the scream forever (32.6s
+    # and 43.0s observed). CD is modeled from the last scream cast, so the
+    # check runs from her first scream onward.
+    SCREAM_CD_TICKS = 30 * TICKS_PER_SEC
+    HELD_FEAR_TICKS = 5 * TICKS_PER_SEC
+    scream_ts = sorted(t for t, _, _ in screams)
+    if scream_ts:
+        held_run = held_worst = 0
+        for t, her, enemies in frames:
+            last = max((s for s in scream_ts if s <= t), default=None)
+            ready = last is not None and t >= last + SCREAM_CD_TICKS
+            victims = sum(1 for e in enemies
+                          if e.get("mm") != MM_FLEEING
+                          and math.hypot(e["x"] - her["x"], e["y"] - her["y"]) <= 8.0)
+            held_run = held_run + 1 if ready and victims >= 2 else 0
+            held_worst = max(held_worst, held_run)
+        if held_worst >= HELD_FEAR_TICKS:
+            fails.append(f"S7 HELD FEAR: scream ready with 2+ enemies in radius for {held_worst / TICKS_PER_SEC:.1f}s straight without casting")
+
     # --- ground-truth damage attribution (DMG events, B15) ---
     dmg_by_attacker = {}
     for ev in events:

@@ -68,6 +68,7 @@ char const* CheckT2(AbilitySpec const& spec, Player* self, Unit* target, Percept
 // Weakened Soul blocking PW:Shield is derived DATA, not a hand rule).
 // target may be nullptr; self-casts pass self as target.
 char const* CheckAuraGates(AbilitySpec const& spec, Player* self, Unit* target);
+float AuraGateRemainingSec(AbilitySpec const& spec, Player* self, Unit* target);
 
 // The snapshot-land mirror of core CheckShapeshift (finding B1) — pure
 // mask arithmetic for projected forms; live checks go through CheckT1's

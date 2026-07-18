@@ -237,18 +237,21 @@ void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* 
             && int32(spec.powerCost) > snap.selfPower)
             continue;
 
-        // DBC aura gates (Weakened Soul on PW:Shield) + don't refresh a
-        // standing beneficial aura inside the horizon. Hostile targets'
-        // aura gates are the oracle's job at emission (their Unit isn't
-        // resolved here).
-        if (CheckAuraGates(spec, bot, spec.hostile ? nullptr : bot))
-            continue;
-        if (!spec.hostile && spec.info->GetMaxDuration() > 0 && bot->HasAura(spec.spellId))
-            continue;
-
+        // Aura gates (Weakened Soul on PW:Shield, standing Renew) ride the
+        // snapshot's HARD clock — set at build from the live auras, run
+        // down by Advance. Run 7 (Mike's catch): as binary filters they
+        // erased the candidates entirely, so the planner sat on
+        // [MOVE>MOVE] unable to say "renew unlocks in 2.6s". The soft
+        // clock (cd/GCD) tolerates emission slack — the server queues a
+        // slightly-early cast; the hard clock does not (the core bounces
+        // an aura-gated cast outright, so fire only on a confirmed-open
+        // tick). Hostile targets' aura gates stay the oracle's job at
+        // emission (their Unit isn't resolved here).
         float const readySec = snap.specReadySec[i];
-        bool const now = readySec <= SLOT_SLACK_SEC;
-        bool const soon = readySec + snap.nowSec <= PLAN_HORIZON_SEC;
+        float const gateSec = snap.specGateSec[i];
+        bool const now = readySec <= SLOT_SLACK_SEC && gateSec <= 0.02f;
+        float const waitSec = std::max(readySec, gateSec);
+        bool const soon = waitSec + snap.nowSec <= PLAN_HORIZON_SEC;
 
         Cand cand;
         cand.spec = &spec;
@@ -294,9 +297,10 @@ void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* 
         else if (soon && firstSlot)
         {
             // The button unlocks within the horizon: waiting for it is a
-            // legitimate first slot (named clock: its own readiness).
+            // legitimate first slot (named clock: its own readiness —
+            // cooldown, GCD or aura gate, whichever opens last).
             cand.kind = ActKind::HOLD;
-            cand.waitSec = readySec;
+            cand.waitSec = waitSec;
             cand.holdTag = HOLD_SPELL_READY;
             out.push_back(cand);
         }
@@ -460,9 +464,31 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
 
     // 3. ccDenial — CC-seconds x victim threat imminence (DR-efficiency
     // arrives free via the projection's adjusted duration).
+    //
+    // Finding B16 (run 7: scream held 32.6s and 43.0s past ready with 2-3
+    // warriors inside the radius the WHOLE time): within a 3s horizon,
+    // "CC now" and "CC in 1.5s" denied identical cc-seconds, so slot-1
+    // MOVE-gain postponed the cast 50ms at a time, forever — the A18/A20
+    // false leave-later promise reborn in planning space. Two repairs:
+    // (a) deferred CC forfeits startSec of its own window — value scales
+    // by 1 - start/duration (a held fear decays, a slot-1 fear doesn't);
+    // (b) a LANDED CC stops the bleeding — feared contact hitters come
+    // out of the modeled incoming rate, so the post-CC snapshot really is
+    // safer and everything downstream (TTD, urgency, heal sizing) sees it.
     if (proj.ccAppliedMs > 0)
     {
         float const ccSec = float(proj.ccAppliedMs) / 1000.0f;
+        float const delayFrac = ccSec > 0.0f
+            ? std::clamp(1.0f - snap.nowSec / ccSec, 0.0f, 1.0f)
+            : 0.0f;
+        float stoppedDps = 0.0f;
+        auto ccOne = [&](WorldSnapshot::Foe& foe)
+        {
+            terms.ccDenial += ccSec * ThreatImminence(foe) * delayFrac;
+            if (foe.ccSec <= 0.05f && foe.distToSelf <= MELEE_CONTACT_YD)
+                stoppedDps += MELEE_HITTER_FRAC_PER_SEC * snap.selfMaxHp;
+            foe.ccSec = std::max(foe.ccSec, ccSec);
+        };
         if (spec.selfAnchoredAoE)
         {
             for (uint8 i = 0; i < snap.foeCount; ++i)
@@ -471,16 +497,13 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
                 if (!foe.alive || !foe.losToSelf
                     || foe.distToSelf > spec.aoeRadiusYd - PBAOE_MARGIN_YD)
                     continue;
-                terms.ccDenial += ccSec * ThreatImminence(foe);
-                foe.ccSec = std::max(foe.ccSec, ccSec);
+                ccOne(foe);
             }
         }
         else if (cand.foeIdx >= 0)
-        {
-            WorldSnapshot::Foe& foe = snap.foes[cand.foeIdx];
-            terms.ccDenial += ccSec * ThreatImminence(foe);
-            foe.ccSec = std::max(foe.ccSec, ccSec);
-        }
+            ccOne(snap.foes[cand.foeIdx]);
+
+        snap.selfNetDps = std::max(0.0f, snap.selfNetDps - stoppedDps);
     }
 
     // 4. resourceCost — spend x scarcity, hinged on the pool left (rage
@@ -552,10 +575,17 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
         snap.stayWindowSec = 0.0f;
     }
 
-    // The button's own cooldown starts.
+    // The button's own cooldown starts; a projected self-buff also arms
+    // its own aura gate (the standing-aura rule the live build reads from
+    // real auras — without this, [renew>renew] enumerates).
     uint32 const cdMs = std::max(spec.info->RecoveryTime, spec.info->CategoryRecoveryTime);
     if (cand.specIdx < WorldSnapshot::MAX_SPECS)
+    {
         snap.specReadySec[cand.specIdx] = std::max(snap.specReadySec[cand.specIdx], float(cdMs) / 1000.0f);
+        if (!spec.hostile && spec.info->GetMaxDuration() > 0)
+            snap.specGateSec[cand.specIdx] = std::max(snap.specGateSec[cand.specIdx],
+                float(spec.info->GetMaxDuration()) / 1000.0f);
+    }
 
     snap.Advance(busySec);
     return busySec;
@@ -648,7 +678,10 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
     snap.stayWindowSec = state.budget.computedMs ? state.budget.stayWindowSec : MoveBudget::FREE_SEC;
     snap.repositionGainSec = state.budget.repositionGainSec;
 
-    // Own clocks: cooldown + GCD only — power gates live against the
+    // Own clocks: cooldown + GCD in the soft clock; aura gates (standing
+    // Renew, Weakened Soul) in the HARD clock (B16/Mike: gates are clocks,
+    // not filters — a gated cast is "castable in X seconds", plannable and
+    // holdable-for, never invisible). Power gates live against the
     // snapshot pool, which is exactly what lets a slot-1 Bloodrage unlock
     // a slot-2 Intercept.
     std::span<AbilitySpec const> const specs = book.Specs();
@@ -659,6 +692,8 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
             : 0;
         uint32 const gcdMs = bot->GetGlobalCooldownMgr().GetGlobalCooldown(specs[i].info);
         snap.specReadySec[i] = float(std::max(cdMs, gcdMs)) / 1000.0f;
+        snap.specGateSec[i] = AuraGateRemainingSec(specs[i], bot,
+            specs[i].hostile ? nullptr : bot);
     }
 
     for (UnitTrack const& enemy : truth.OpponentsOf(state.team))
@@ -756,6 +791,13 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
         || kickArmed != standing.lastKickArmed
         || (standing.neededWindowSec > 0.0f && state.budget.computedMs
             && state.budget.stayWindowSec < standing.neededWindowSec)
+        // B16/Mike: a button unlocking (cooldown end, Renew expiry,
+        // Weakened Soul off) is a decision point — run 7's renews came
+        // back 500-900ms late because expiry wasn't an edge and the
+        // planner drifted on MOVE pacing until something else woke it.
+        // The refresh now fires on the first tick that confirms the gate
+        // open.
+        || (standing.nextClockEdgeMs && nowMs >= standing.nextClockEdgeMs)
         || getMSTimeDiff(standing.sinceMs, nowMs) > STANDING_MAX_AGE_MS;
 
     auto noteState = [&]
@@ -781,6 +823,21 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
     bool const explain = ExplainRequests().erase(bot->GetGUID()) > 0;
     TermWeights const weights = WeightsFor(state.directive.objective);
     WorldSnapshot const root = BuildSnapshot(bot, state, *view.truth, *book);
+
+    // B16: arm the next unlock edge — the earliest own-button clock
+    // (cooldown or aura gate) still running. The gap between full
+    // searches is bounded by this, so an expiring Renew or Weakened Soul
+    // meets a fresh search on its opening tick.
+    standing.nextClockEdgeMs = 0;
+    for (uint32 i = 0; i < book->Specs().size() && i < WorldSnapshot::MAX_SPECS; ++i)
+    {
+        float const unlockSec = std::max(root.specReadySec[i], root.specGateSec[i]);
+        if (unlockSec <= 0.10f)
+            continue;
+        uint32 const edgeMs = nowMs + uint32(unlockSec * 1000.0f);
+        if (!standing.nextClockEdgeMs || edgeMs < standing.nextClockEdgeMs)
+            standing.nextClockEdgeMs = edgeMs;
+    }
 
     std::vector<Cand> cands;
     cands.reserve(16);

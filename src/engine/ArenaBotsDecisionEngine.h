@@ -71,6 +71,7 @@ private:
         uint32 castStartMs = 0;         // observed start of our own cast (remaining-time tracking)
         uint32 castSpellId = 0;
         uint32 busyUntilMs = 0;         // MOVE/HOLD slot pacing: no idle full search inside it
+        uint32 nextClockEdgeMs = 0;     // B16: earliest own-button unlock (cd or aura gate) — full-search trigger
         std::string lastPlanLog;        // transition filter for PLAN lines
         std::string lastOracleMiss;     // transition filter for ORACLE-MISS
     };

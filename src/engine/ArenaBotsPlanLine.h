@@ -134,6 +134,12 @@ constexpr float PUSHBACK_CONTACT_YD = 3.0f;
 // second (level-agnostic; refine from observed damage if it diverges).
 constexpr float MELEE_HITTER_FRAC_PER_SEC = 0.03f;
 
+// B16: player melee reach is ~5y (core GetMeleeRange floor) — a foe inside
+// this is a live hitter, and a CC that silences him pulls his modeled
+// swings out of the incoming rate. (PUSHBACK_CONTACT_YD stays tighter on
+// purpose: pushback needs him ON you, hitting needs him in reach.)
+constexpr float MELEE_CONTACT_YD = 5.0f;
+
 // killProgress: a whole kill is worth this many score-seconds, plus a
 // gradient hinge as the focus' projected TTD crosses the burst horizon
 // (A20: gradient, never a binary execute flag).
