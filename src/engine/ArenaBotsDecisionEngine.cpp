@@ -406,6 +406,29 @@ void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* 
                     allyCand.allyIdx = int8(a);
                     out.push_back(allyCand);
                 }
+
+            // P3 dual-polarity (Penance): the hostile job at the focus
+            // enumerates alongside the friendly lanes — Project resolves
+            // the damage channel for a foe target.
+            if (spec.dualPolarity && readySec <= SLOT_SLACK_SEC)
+            {
+                int8 const foeIdx = FocusFoeIdx(snap, state.directive.focus);
+                if (foeIdx >= 0)
+                {
+                    WorldSnapshot::Foe const& foe = snap.foes[foeIdx];
+                    float const maxR = spec.maxRangeYd > 0.0f
+                        ? spec.maxRangeYd + SNAP_REACH_YD
+                        : KICK_REACH_YD;
+                    if (foe.alive && foe.losToSelf && foe.distToSelf <= maxR)
+                    {
+                        Cand foeCand = cand;
+                        foeCand.kind = ActKind::CAST;
+                        foeCand.target = foe.guid;
+                        foeCand.foeIdx = foeIdx;
+                        out.push_back(foeCand);
+                    }
+                }
+            }
         }
 
         if (now)
@@ -505,7 +528,20 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
     AbilitySpec const& spec = *cand.spec;
     if (spec.usableMoving)
         bankMotion();
-    float const castSec = float(spec.info->CalcCastTime(bot)) / 1000.0f;
+    float castSec = float(spec.info->CalcCastTime(bot)) / 1000.0f;
+    // P3: a channel PLANTS for its duration (Penance is the engine's
+    // first channeled button — CalcCastTime reads 0 and the old model
+    // priced a 2s stationary channel as an instant).
+    if (castSec <= 0.0f && spec.info->IsChanneled())
+        castSec = float(spec.info->GetMaxDuration()) / 1000.0f;
+    // P10 Borrowed Time: a shield pressed earlier in THIS line hastes the
+    // next hard cast — the planner can weave [shield>flash] on purpose.
+    // Root-level haste needs no model (CalcCastTime reads the live aura).
+    if (castSec > 0.0f && snap.nextCastHasteMult > 1.0f)
+    {
+        castSec /= snap.nextCastHasteMult;
+        snap.nextCastHasteMult = 1.0f;
+    }
 
     // Finding B11: melee pushback makes the REAL plant longer than the
     // tooltip — price the extended window, not the optimistic one.
@@ -606,6 +642,27 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
                 terms.selfSurvival += creditable / std::max(mate.maxHp, 1.0f)
                     * ANTICIPATION_VALUE_SEC * ANTICIPATION_SAFE_FLOOR;
             mate.hp = std::min(mate.maxHp, mate.hp + healOnly);
+        }
+
+        // P3 (Binding Heal): the caster half lands on our own bar too.
+        float const selfHeal = (proj.selfHealLo + proj.selfHealHi) * 0.5f;
+        if (selfHeal > 0.0f)
+        {
+            float const selfCred = std::min(selfHeal,
+                std::max(0.0f, snap.selfMaxHp - snap.selfHp));
+            if (snap.selfNetDps > 1.0f)
+            {
+                float const before = snap.SelfTtdSec();
+                snap.selfHp = std::min(snap.selfMaxHp, snap.selfHp + selfHeal);
+                terms.selfSurvival += SurvivalUrgency(before)
+                    * std::max(0.0f, std::min(snap.SelfTtdSec() - before, 20.0f));
+            }
+            else if (selfCred > 0.0f)
+            {
+                terms.selfSurvival += selfCred / std::max(snap.selfMaxHp, 1.0f)
+                    * ANTICIPATION_VALUE_SEC * ANTICIPATION_SAFE_FLOOR;
+                snap.selfHp = std::min(snap.selfMaxHp, snap.selfHp + selfHeal);
+            }
         }
     }
 
@@ -845,6 +902,15 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
             snap.specReadySec[cand.specIdx] = std::max(snap.specReadySec[cand.specIdx],
                 SWING_RIDER_STUB_SEC);
     }
+
+    // P10 Borrowed Time: the shield press arms haste for this line's next
+    // hard cast — the disc weave ([shield>flash/GH]) becomes plannable.
+    // Talent read via its icon, exactly as the core's shield script does.
+    if (spec.HasKind(EffectKind::Absorb))
+        if (AuraEffect const* bt = bot->GetDummyAuraEffect(SPELLFAMILY_PRIEST,
+                2899 /*PRIEST_ICON_ID_BORROWED_TIME*/, EFFECT_1))
+            snap.nextCastHasteMult = std::max(snap.nextCastHasteMult,
+                1.0f + float(bt->GetSpellInfo()->Effects[EFFECT_0].CalcValue(bot)) / 100.0f);
 
     chargeBleed(busySec);
     snap.Advance(busySec);
@@ -1469,13 +1535,32 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
             if (inLine)
                 continue;
             standing.lastCcPassMs = nowMs;
-            log.Event("CC-PASS", ccPassSpellId == spec.spellId
-                ? Acore::StringFormat("bot={} spell={} victims={} score={:.2f} {} best={}={:.2f}",
+            if (ccPassSpellId == spec.spellId)
+                log.Event("CC-PASS", Acore::StringFormat(
+                    "bot={} spell={} victims={} score={:.2f} {} best={}={:.2f}",
                     bot->GetName(), spec.spellId, victims, ccPassScore, TermsText(ccPassTerms),
-                    LineText(best.line), best.weighted)
-                : Acore::StringFormat("bot={} spell={} victims={} NOT-ENUMERATED selfCc={:.1f} best={}={:.2f}",
-                    bot->GetName(), spec.spellId, victims, root.selfCcSec,
                     LineText(best.line), best.weighted));
+            else
+            {
+                // Run 17 (selfCc=0.0 NOT-ENUMERATED, cause unknowable
+                // from the log): name the exact gate that dropped it.
+                char const* why = "unknown";
+                if (root.selfCcSec > 0.05f)
+                    why = "self-cc";
+                else if (!StanceAllows(spec, root.selfStanceMask))
+                    why = "stance";
+                else if (spec.powerCost && spec.powerType == Powers(bot->getPowerType())
+                    && int32(spec.powerCost) > root.selfPower)
+                    why = "power";
+                else if (spec.onNextSwing && bot->GetCurrentSpell(CURRENT_MELEE_SPELL))
+                    why = "swing-queued";
+                else if (standing.refusedSpellId == spec.spellId && nowMs < standing.refusedUntilMs)
+                    why = "refusal-backoff";
+                log.Event("CC-PASS", Acore::StringFormat(
+                    "bot={} spell={} victims={} NOT-ENUMERATED why={} power={}/{} best={}={:.2f}",
+                    bot->GetName(), spec.spellId, victims, why, root.selfPower, spec.powerCost,
+                    LineText(best.line), best.weighted));
+            }
         }
 
     if (explain)
@@ -1610,7 +1695,12 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
         AbilitySpec const* emittedSpec = SpecByResolved(*book, out.spellId);
         bool const gateSlack = oracle == SPELL_FAILED_TARGET_AURASTATE
             && emittedSpec && !emittedSpec->hostile;
-        if (oracle != SPELL_CAST_OK && oracle != SPELL_FAILED_NOT_READY && !gateSlack)
+        // Run 17: UNIT_NOT_INFRONT is the executor's solved job (it faces
+        // the target before casting — A17's fix); the oracle checks the
+        // CURRENT lagging orientation mid-chase, and clearing the order
+        // here greyed HS/Rend for 1s every sharp turn (23 misses/fight).
+        if (oracle != SPELL_CAST_OK && oracle != SPELL_FAILED_NOT_READY
+            && oracle != SPELL_FAILED_UNIT_NOT_INFRONT && !gateSlack)
         {
             std::string const miss = Acore::StringFormat("bot={} spell={} result={}",
                 bot->GetName(), out.spellId, uint32(oracle));

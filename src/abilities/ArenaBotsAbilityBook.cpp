@@ -189,6 +189,25 @@ void AbilityBook::Build(Player* owner, std::span<AbilityDecl const> decls)
             || info->HasAttribute(SPELL_ATTR0_ON_NEXT_SWING_NO_DAMAGE);
         spec.targetCreatureTypeMask = info->TargetCreatureType;
         spec.needsComboPoints = info->NeedsComboPoints();
+        // P3: script-resolved spells — the base spells are dummies, so
+        // DeriveEffect found no kinds and every lane skipped them. Patch
+        // the kinds the resolved scripts actually deliver; Project prices
+        // through the same resolution.
+        auto addKind = [&spec](EffectKind kind)
+        {
+            if (!spec.HasKind(kind) && spec.kindCount < AbilitySpec::MAX_KINDS)
+                spec.kinds[spec.kindCount++] = kind;
+        };
+        if (decl.spellIdR1 == 47540)    // Penance: heal the mate OR channel the focus
+        {
+            spec.dualPolarity = true;
+            spec.hostile = false;
+            spec.selfAnchoredAoE = false;
+            addKind(EffectKind::Heal);
+            addKind(EffectKind::Damage);
+        }
+        if (decl.spellIdR1 == 33076)    // Prayer of Mending: the bounce heal
+            addKind(EffectKind::Heal);
         spec.usableMoving = (spec.baseCastMs == 0 && !info->IsChanneled())
             || !(info->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT);
 

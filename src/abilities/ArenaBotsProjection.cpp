@@ -89,6 +89,16 @@ Projection Project(AbilitySpec const& spec, Player* self, Unit* target)
                 float const spread = float(effect.DieSides) * 0.5f;
                 proj.healLo += std::max(0.0f, float(done) - spread);
                 proj.healHi += float(done) + spread;
+                // P3 (Binding Heal): a HEAL effect that also implicit-
+                // targets the CASTER heals two units per cast — derived
+                // from the effect's target entries, no hand table.
+                if (target != self
+                    && (effect.TargetA.GetTarget() == TARGET_UNIT_CASTER
+                        || effect.TargetB.GetTarget() == TARGET_UNIT_CASTER))
+                {
+                    proj.selfHealLo += std::max(0.0f, float(done) - spread);
+                    proj.selfHealHi += float(done) + spread;
+                }
                 break;
             }
             case SPELL_EFFECT_HEAL_PCT:
@@ -209,6 +219,65 @@ Projection Project(AbilitySpec const& spec, Player* self, Unit* target)
         }
         proj.dmgLo += float(doneLo);
         proj.dmgHi += float(doneHi);
+    }
+
+    // P3 — script-computed spells resolve at projection (the class's two
+    // best buttons priced ZERO until now, so the B5/B21 gate rightly
+    // refused them on the engine path):
+    //
+    // Penance (decl 47540): the base is a dummy; the core script forks
+    // per polarity to the rank-matched channel (47757 heal / 47758
+    // damage), whose periodic effect triggers the real per-tick spell.
+    // Follow the same chain, price the tick spell x the channel's ticks.
+    if (spec.decl && spec.decl->spellIdR1 == 47540 && target)
+    {
+        uint8 const rank = spec.info->GetRank();
+        bool const friendly = target == self || !self->IsHostileTo(target);
+        if (uint32 const channelId = sSpellMgr->GetSpellWithRank(friendly ? 47757 : 47758, rank, true))
+            if (SpellInfo const* channel = sSpellMgr->GetSpellInfo(channelId))
+                for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+                {
+                    SpellEffectInfo const& chEff = channel->Effects[i];
+                    if (chEff.ApplyAuraName != SPELL_AURA_PERIODIC_TRIGGER_SPELL || !chEff.TriggerSpell)
+                        continue;
+                    SpellInfo const* tick = sSpellMgr->GetSpellInfo(chEff.TriggerSpell);
+                    if (!tick)
+                        continue;
+                    float const ticks = float(std::max(1u, PeriodicTicks(channel, chEff) + 1));
+                    for (uint8 e = 0; e < MAX_SPELL_EFFECTS; ++e)
+                    {
+                        SpellEffectInfo const& te = tick->Effects[e];
+                        if (te.Effect == SPELL_EFFECT_HEAL)
+                        {
+                            int32 const base = te.CalcValue(self, nullptr, target);
+                            uint32 done = self->SpellHealingBonusDone(target, tick, uint32(std::max(0, base)), HEAL, e);
+                            done = target->SpellHealingBonusTaken(self, tick, done, HEAL);
+                            proj.healLo += float(done) * ticks;
+                            proj.healHi += float(done) * ticks;
+                        }
+                        else if (te.Effect == SPELL_EFFECT_SCHOOL_DAMAGE)
+                        {
+                            int32 const base = te.CalcValue(self, nullptr, target);
+                            uint32 done = self->SpellDamageBonusDone(target, tick, uint32(std::max(0, base)), SPELL_DIRECT_DAMAGE, e);
+                            done = target->SpellDamageBonusTaken(self, tick, done, SPELL_DIRECT_DAMAGE);
+                            proj.dmgLo += float(done) * ticks;
+                            proj.dmgHi += float(done) * ticks;
+                        }
+                    }
+                }
+    }
+
+    // Prayer of Mending (decl 33076): a dummy that plants the bounce
+    // buff; the heal only exists as a proc. Price ONE bounce through the
+    // healing pipelines (bounce economics — 5 charges hopping the team —
+    // are team-layer future work, and one honest bounce beats zero).
+    if (spec.decl && spec.decl->spellIdR1 == 33076 && target)
+    {
+        int32 const base = spec.info->Effects[EFFECT_0].CalcValue(self, nullptr, target);
+        uint32 done = self->SpellHealingBonusDone(target, spec.info, uint32(std::max(0, base)), HEAL, EFFECT_0);
+        done = target->SpellHealingBonusTaken(self, spec.info, done, HEAL);
+        proj.healLo += float(done);
+        proj.healHi += float(done);
     }
 
     // W2: Execute is a script-computed dummy (spell_warr_execute) — the

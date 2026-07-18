@@ -161,6 +161,11 @@ struct AbilitySpec
     // point requirement — perfect-info readable (dodge grants points on
     // the victim), lifted by TfB-class IGNORE_AURASTATE procs.
     bool needsComboPoints = false;
+    // P3: legal and DIFFERENT on friend vs foe (Penance heals the mate
+    // or channels damage at the focus). Enumerates on both lanes;
+    // Project resolves per target polarity. hostile stays false so the
+    // friendly machinery treats it normally.
+    bool dualPolarity = false;
     // Run 14 (Shackle Undead x10 vs warriors): the DBC target-creature-
     // type restriction. Arena foes are players (humanoid) until pet
     // lanes exist.
@@ -221,6 +226,10 @@ struct Projection
     // P4: fraction of the victim's MAX mana this cast burns/drains —
     // the mana war's currency (a burned healer-fraction = denied heals).
     float powerBurnedFrac = 0.0f;
+    // P3: the caster-side half of a two-unit heal (Binding Heal) —
+    // derived from HEAL effects that also implicit-target the caster.
+    float selfHealLo = 0.0f;
+    float selfHealHi = 0.0f;
     SpellSchoolMask lockoutExposure = SPELL_SCHOOL_MASK_NONE;   // model reports exposure; ENGINE prices it
     uint32 lockoutWindowMs = 0;
     Position selfPosAfter;
