@@ -111,6 +111,26 @@ Projection Project(AbilitySpec const& spec, Player* self, Unit* target)
                 ApplyPct(weaponPctMod, effect.CalcValue(self, nullptr, target));
                 hasWeaponEffect = true;
                 break;
+            // P4: the mana war — Mana Burn / drain effects. Burn also
+            // deals damage per burned point (core EffectPowerBurn's
+            // multiplier).
+            case SPELL_EFFECT_POWER_BURN:
+            case SPELL_EFFECT_POWER_DRAIN:
+                if (target != self && Powers(effect.MiscValue) == POWER_MANA
+                    && target->getPowerType() == POWER_MANA && target->GetMaxPower(POWER_MANA) > 0)
+                {
+                    int32 const burn = std::min(effect.CalcValue(self, nullptr, target),
+                        int32(target->GetPower(POWER_MANA)));
+                    proj.powerBurnedFrac += float(std::max(0, burn))
+                        / float(target->GetMaxPower(POWER_MANA));
+                    if (effect.Effect == SPELL_EFFECT_POWER_BURN)
+                    {
+                        float const dmg = float(std::max(0, burn)) * effect.CalcValueMultiplier(self);
+                        proj.dmgLo += dmg;
+                        proj.dmgHi += dmg;
+                    }
+                }
+                break;
             case SPELL_EFFECT_CHARGE:
             case SPELL_EFFECT_CHARGE_DEST:
             case SPELL_EFFECT_LEAP:

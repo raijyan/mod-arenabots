@@ -60,6 +60,7 @@ struct WorldSnapshot
         // planned for after the completion is a kick on empty air, and
         // Advance retires the window like every other countdown.
         float castRemainSec = 0.0f;
+        uint32 castSpellId = 0;     // W8/P7: WHAT he casts (kick-school pricing, reflect)
 
         [[nodiscard]] bool CastingNow() const { return castRemainSec > 0.05f; }
     };

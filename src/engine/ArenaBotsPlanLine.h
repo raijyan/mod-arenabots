@@ -60,8 +60,20 @@ struct Action
     uint32 holdClockTag = HOLD_NONE;
 };
 
-// The closed registry of eight terms (§B3 of the plan) — logged
-// individually so every decision explains itself in PLAN lines.
+// The closed registry of terms (§B3 of the plan) — logged individually
+// so every decision explains itself in PLAN lines.
+//
+// TERM BIRTH CHECKLIST (P4 opened the registry — every new term answers
+// these at birth, or its ghost gets three drill cycles like B16's did):
+//   1. B19 — future-slot decay applies (automatic at the beam level, but
+//      confirm the term is inside the decayed gain, not bolted on after);
+//   2. B21 — the term rides firstTerms, so a filler cast can't borrow it
+//      from slot 2 (automatic for terms written in EvalAction);
+//   3. B16 — if the term's value is deliverable now-or-later, the later
+//      copy must be worth less (B19 usually covers it; anything with its
+//      own clock needs the clock in the invalidation set);
+//   4. A21 — if it rewards a future OPTION, scale by the imminence of
+//      needing it, or empty corners become magnets.
 struct TermBreakdown
 {
     float selfSurvival = 0.0f;
@@ -72,11 +84,12 @@ struct TermBreakdown
     float positionDeficit = 0.0f;
     float incumbency = 0.0f;
     float holdPayoff = 0.0f;
+    float manaWar = 0.0f;       // P4: burned enemy-healer mana (fraction x value)
 
     [[nodiscard]] float Total() const
     {
         return selfSurvival + killProgress + ccDenial + resourceCost
-            + interruptRisk + positionDeficit + incumbency + holdPayoff;
+            + interruptRisk + positionDeficit + incumbency + holdPayoff + manaWar;
     }
 
     void Add(TermBreakdown const& other)
@@ -89,6 +102,7 @@ struct TermBreakdown
         positionDeficit += other.positionDeficit;
         incumbency += other.incumbency;
         holdPayoff += other.holdPayoff;
+        manaWar += other.manaWar;
     }
 };
 
@@ -175,6 +189,15 @@ constexpr float CC_IMMINENCE_FLOOR = 0.2f;
 
 // resourceCost: spend x scarcity (hinged on the pool fraction left).
 constexpr float RESOURCE_SCARCITY_WEIGHT = 2.0f;
+
+// P4 manaWar: a whole enemy mana bar burned is worth most of a kill —
+// it IS the disc priest's 2v2 win condition (§4.5). Value only accrues
+// against mana-users with pool left (powerBurnedFrac is 0 otherwise),
+// so the term prices itself out vs warriors. Checklist: B19 ✓ (in the
+// decayed gain), B21 ✓ (written in EvalAction → firstTerms), B16 ✓ (no
+// own clock beyond the button's cooldown, already an unlock edge), A21
+// n/a (no future-option component).
+constexpr float MANA_WAR_VALUE_SEC = 8.0f;
 
 // interruptRisk: armed-and-able kick vs our visible hard cast is priced
 // as-if-fires (perfect info says he CAN; probability discounts belong to

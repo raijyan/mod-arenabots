@@ -185,6 +185,9 @@ void AbilityBook::Build(Player* owner, std::span<AbilityDecl const> decls)
         spec.gcdMs = info->StartRecoveryTime;
         spec.requiresOutOfCombat = info->HasAttribute(SPELL_ATTR0_NOT_IN_COMBAT_ONLY_PEACEFUL);
         spec.targetAuraState = uint8(info->TargetAuraState);
+        spec.onNextSwing = info->HasAttribute(SPELL_ATTR0_ON_NEXT_SWING)
+            || info->HasAttribute(SPELL_ATTR0_ON_NEXT_SWING_NO_DAMAGE);
+        spec.targetCreatureTypeMask = info->TargetCreatureType;
         spec.usableMoving = (spec.baseCastMs == 0 && !info->IsChanneled())
             || !(info->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT);
 
@@ -356,6 +359,11 @@ char const* CheckT2(AbilitySpec const& spec, Player* self, Unit* target, Percept
 
     if (spec.hostile && target->IsImmunedToSpell(spec.info, self))
         return "immune";
+
+    // Run 14 (Shackle Undead x10 vs warriors): the DBC creature-type
+    // restriction — the core's own check is the authority.
+    if (spec.targetCreatureTypeMask && !spec.info->CheckTargetCreatureType(target))
+        return "bad-target-type";
 
     return nullptr;
 }

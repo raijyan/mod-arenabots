@@ -21,6 +21,7 @@
 #include "ArenaBotsDirectives.h"
 #include "ObjectGuid.h"
 #include "Position.h"
+#include "SharedDefines.h"
 
 #include <deque>
 #include <span>
@@ -52,6 +53,11 @@ struct UnitTrack
     uint32 ccdRemainingMs = 0;  // the CC clock: longest fear/stun/confuse aura remaining
     bool castingNow = false;    // a generic (hard) cast is in progress — the kick target signal
     uint32 castRemainMs = 0;    // B20: its remaining time — the kick's real window
+    // W8/P7: cast IDENTITY — what is being cast and at whom. Feeds the
+    // reflect play, landed-only dispels, swap detection, and per-school
+    // kick pricing (four doctrines asked for these two fields).
+    uint32 castSpellId = 0;
+    ObjectGuid castTargetGuid;
     bool stealthed = false;
     bool closerReady = false;   // a gap closer is armed: inside its window with LoS this
                                 // unit moves at flight time, not run time (derived from
@@ -66,6 +72,17 @@ struct UnitTrack
     float closerReadyInSec = NEVER_SEC;
     float kickReadyInSec = NEVER_SEC;
     uint32 kickLockoutMs = 0;   // school lockout a landed kick inflicts
+    // P12: the answer economy — seconds until this unit's ROLE_ANSWER
+    // buttons (Fear Ward, Berserker Rage, WotF, trinket-class decls)
+    // come online. Forcing-vs-landing CC pricing reads this clock; kits
+    // tag the roles. NEVER = no tagged button (or none known).
+    float answerReadyInSec = NEVER_SEC;
+
+    // P4: the mana war — no layer could see power at all. Regen slope
+    // and the enemy healer's burn curve build on these.
+    Powers powerType = POWER_MANA;
+    float powerPct = 1.0f;
+    uint32 maxPower = 0;
 
     // The death clock (Mike: scream value = seconds bought vs seconds to
     // live): NET health loss rate over a short window — heals count against

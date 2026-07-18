@@ -147,6 +147,18 @@ anything deliverable now-or-later without a delay cost gets postponed forever
 by the argmax — CC (B16), dying-heals (B18's bleed ledger), and quiet-mode
 renews (B19) each rediscovered this before it became the one structural rule.
 
+**Term-birth checklist (2026-07-18, P4 opened the registry).** The score is a
+closed registry of named terms; the class kits will keep demanding new ones
+(manaWar was the first; healDenial, dispel, snare chase-seconds are queued —
+W5/P5). Every new term answers four questions AT BIRTH, in code review, or its
+ghost costs three drill cycles like B16's did: (1) B19 — is it inside the
+decayed future gain, not bolted on after? (2) B21 — does it ride firstTerms so
+a filler cast can't borrow it from slot 2? (3) B16 — if its value is
+deliverable now-or-later, is later worth less, and is any private clock in the
+invalidation set? (4) A21 — if it rewards a future OPTION, does it scale with
+the imminence of needing it? The checklist lives beside TermBreakdown in
+ArenaBotsPlanLine.h.
+
 ### 4c. Targeting / CC / cooldowns — the team layer
 Kept in concept from the old ArenaBrain: phase machine (OPENER→NEUTRAL→
 KILL_WINDOW→TURTLE→RESET), focus selection with immunity vetoes, DR-aware CC

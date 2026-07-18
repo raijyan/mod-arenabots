@@ -56,7 +56,12 @@ enum RoleMask : uint16
     ROLE_DISPEL    = 0x0200,
     ROLE_MOBILITY  = 0x0400,
     ROLE_RESOURCE  = 0x0800,
-    ROLE_POSTURE   = 0x1000
+    ROLE_POSTURE   = 0x1000,
+    // P12: an ANSWER — the button that cancels an enemy setup (Fear
+    // Ward, Berserker Rage, WotF, trinket-class decls). Perception turns
+    // these into per-unit clocks; CC pricing forks on answer-up vs
+    // answer-down (forcing spend vs landing spend).
+    ROLE_ANSWER    = 0x2000
 };
 
 // The escape hatch for facts living in core spell SCRIPTS rather than DBC
@@ -149,6 +154,13 @@ struct AbilitySpec
     // for Blood) lifts the gate — HasIgnoreAuraState mirrors the core's
     // own HasAuraState lift.
     uint8 targetAuraState = 0;          // AuraStateType, 0 = none
+    // W10-lite (run 14): on-next-swing rider (Heroic Strike) — pressing
+    // arms the NEXT swing; re-pressing before it lands is worth zero.
+    bool onNextSwing = false;
+    // Run 14 (Shackle Undead x10 vs warriors): the DBC target-creature-
+    // type restriction. Arena foes are players (humanoid) until pet
+    // lanes exist.
+    uint32 targetCreatureTypeMask = 0;
     uint32 baseCastMs = 0;              // unhastened; QueryClocks recomputes live
     uint32 gcdMs = 0;                   // StartRecoveryTime
     uint32 grantsStanceMask = 0;        // posture: stance bits this cast turns on
@@ -202,6 +214,9 @@ struct Projection
     uint32 ccAppliedMs = 0;
     uint8 drLevelAfter = 0;
     uint32 auraGrantedMs = 0;
+    // P4: fraction of the victim's MAX mana this cast burns/drains —
+    // the mana war's currency (a burned healer-fraction = denied heals).
+    float powerBurnedFrac = 0.0f;
     SpellSchoolMask lockoutExposure = SPELL_SCHOOL_MASK_NONE;   // model reports exposure; ENGINE prices it
     uint32 lockoutWindowMs = 0;
     Position selfPosAfter;

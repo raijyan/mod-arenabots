@@ -54,6 +54,9 @@ constexpr uint32 STANDING_MAX_AGE_MS = 2000;
 // enough that a real unlock isn't missed, long enough that the next
 // searches pick the next-best line instead of re-emitting the refusal.
 constexpr uint32 ORACLE_REFUSAL_BACKOFF_MS = 1000;
+// W10-lite: a pressed on-next-swing rider is "on cooldown" for roughly a
+// swing period in the planner's model (real swing clock = W10 proper).
+constexpr float SWING_RIDER_STUB_SEC = 2.0f;
 
 // 3.3.5 school-lockout kicks; per-spell refinement on demand.
 constexpr float KICK_LOCKOUT_SEC = 4.0f;
@@ -82,6 +85,7 @@ struct TermWeights
     float pos = 1.0f;
     float inc = 1.0f;
     float hold = 1.0f;
+    float mana = 1.0f;      // P4: the mana-war term's directive dial
 };
 
 TermWeights WeightsFor(Objective objective)
@@ -112,7 +116,7 @@ float Weighted(TermBreakdown const& t, TermWeights const& w)
 {
     return t.selfSurvival * w.surv + t.killProgress * w.kill + t.ccDenial * w.cc
         + t.resourceCost * w.res + t.interruptRisk * w.irisk + t.positionDeficit * w.pos
-        + t.incumbency * w.inc + t.holdPayoff * w.hold;
+        + t.incumbency * w.inc + t.holdPayoff * w.hold + t.manaWar * w.mana;
 }
 
 // A21/A22 for casting: healing is urgent below the horizon, near-worthless
@@ -258,6 +262,15 @@ void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* 
             && int32(spec.powerCost) > snap.selfPower)
             continue;
 
+        // W10-lite (run 14: Heroic Strike pressed 418 times in 43s): a
+        // swing-rider already sitting on the melee slot is armed — a
+        // re-press is a zero-value duplicate, and [HS>HS] lines were
+        // crediting two swings of damage for one swing. The real swing
+        // clock is W10; the in-line duplicate is stopped by the pseudo-
+        // clock EvalAction stamps after a rider press.
+        if (spec.onNextSwing && bot->GetCurrentSpell(CURRENT_MELEE_SPELL))
+            continue;
+
         // Aura gates (Weakened Soul on PW:Shield, standing Renew) ride the
         // snapshot's HARD clock — set at build from the live auras, run
         // down by Advance. Run 7 (Mike's catch): as binary filters they
@@ -299,6 +312,15 @@ void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* 
             // it. B20: the cast is a clock, so a slot planned after the
             // completion correctly finds no cast to kick.
             if (spec.HasKind(EffectKind::Interrupt) && !foe.CastingNow())
+                continue;
+
+            // Run 14 (Shackle Undead refused x10 by the oracle): DBC
+            // target-creature-type restrictions vs the arena's foes,
+            // who are players — humanoid — until pet lanes exist. The
+            // backoff kept it from wedging; this keeps it out of the
+            // argmax entirely.
+            if (spec.targetCreatureTypeMask
+                && !(spec.targetCreatureTypeMask & (1u << (CREATURE_TYPE_HUMANOID - 1))))
                 continue;
 
             // W3-slice: HEALTHLESS target-aura-states read straight off
@@ -562,6 +584,13 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
         }
     }
 
+    // 2b. manaWar (P4): a burned fraction of an enemy mana bar is denied
+    // heals — the disc priest's stated 2v2 win condition, previously
+    // invisible to every layer. Prices itself out vs rage/energy users
+    // (powerBurnedFrac stays 0). Birth checklist in ArenaBotsPlanLine.h.
+    if (proj.powerBurnedFrac > 0.0f && cand.foeIdx >= 0)
+        terms.manaWar += proj.powerBurnedFrac * MANA_WAR_VALUE_SEC;
+
     // 3a. ccDenial, interrupt flavour (finding B7): kicking the cast in
     // progress denies the lockout's actions plus the victim's wasted cast.
     if (spec.HasKind(EffectKind::Interrupt) && cand.foeIdx >= 0
@@ -722,6 +751,12 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
         if (!spec.hostile && spec.info->GetMaxDuration() > 0 && !spec.HasKind(EffectKind::Absorb))
             snap.specGateSec[cand.specIdx] = std::max(snap.specGateSec[cand.specIdx],
                 float(spec.info->GetMaxDuration()) / 1000.0f);
+        // W10-lite: a pressed swing-rider occupies the melee slot until
+        // the swing lands — stub the period until the real swing clock
+        // exists, so [HS>HS] can't credit two swings for one.
+        if (spec.onNextSwing)
+            snap.specReadySec[cand.specIdx] = std::max(snap.specReadySec[cand.specIdx],
+                SWING_RIDER_STUB_SEC);
     }
 
     chargeBleed(busySec);
@@ -758,9 +793,9 @@ std::string LineText(PlanLine const& line)
 std::string TermsText(TermBreakdown const& t)
 {
     return Acore::StringFormat(
-        "terms{{surv:{:+.1f} kill:{:+.1f} cc:{:+.1f} res:{:+.1f} irisk:{:+.1f} pos:{:+.1f} inc:{:+.1f} hold:{:+.1f}}}",
+        "terms{{surv:{:+.1f} kill:{:+.1f} cc:{:+.1f} res:{:+.1f} irisk:{:+.1f} pos:{:+.1f} inc:{:+.1f} hold:{:+.1f} mana:{:+.1f}}}",
         t.selfSurvival, t.killProgress, t.ccDenial, t.resourceCost,
-        t.interruptRisk, t.positionDeficit, t.incumbency, t.holdPayoff);
+        t.interruptRisk, t.positionDeficit, t.incumbency, t.holdPayoff, t.manaWar);
 }
 
 // The alt's computed why: the term where it loses most to the winner.
@@ -781,6 +816,7 @@ char const* WorstDeltaTerm(TermBreakdown const& winner, TermBreakdown const& alt
         { "pos", alt.positionDeficit - winner.positionDeficit },
         { "inc", alt.incumbency - winner.incumbency },
         { "hold", alt.holdPayoff - winner.holdPayoff },
+        { "mana", alt.manaWar - winner.manaWar },
     };
     Pair const* worst = &pairs[0];
     for (Pair const& pair : pairs)
@@ -850,6 +886,7 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
         foe.kickReadySec = enemy.kickReadyInSec;
         foe.closerReadySec = enemy.closerReadyInSec;
         foe.castRemainSec = float(enemy.castRemainMs) / 1000.0f;
+        foe.castSpellId = enemy.castSpellId;
         foe.losToSelf = truth.RayLoS(bot->GetPosition(), enemy.pos);
         if (Player* foePlayer = ObjectAccessor::FindPlayer(enemy.guid))
         {
@@ -1208,11 +1245,18 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
             real.positionDeficit = std::min(real.positionDeficit, 0.0f);
             if (Weighted(real, weights) <= REAL_VALUE_EPS_SEC)
             {
-                // Cooldown-light postures may still camp (Battle Stance
-                // at the gates is deliberate zero-term posture).
+                // Cooldown-light postures may still camp OUT of combat
+                // (Battle Stance at the gates is deliberate zero-term
+                // posture). Run 14: in combat this bypass was the stance
+                // metronome — every warrior flipped Battle<->Berserker on
+                // the exact 1s recovery all fight, each stance's enabler
+                // edges making the other look shiny, emitted on
+                // incumbency noise. In combat a posture must serve a
+                // cast in its line like any other PREP.
                 AbilitySpec const* spec = SpecByResolved(*book, first.spellId);
                 bool const freePosture = first.kind == ActKind::PREP && spec
-                    && std::max(spec->info->RecoveryTime, spec->info->CategoryRecoveryTime) <= 1500;
+                    && std::max(spec->info->RecoveryTime, spec->info->CategoryRecoveryTime) <= 1500
+                    && !bot->IsInCombat();
                 if (!freePosture)
                     return false;
             }
@@ -1223,8 +1267,10 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
         if (!spec)
             return false;
         // GCD-scale "cooldowns" (stances carry a 1s category recovery)
-        // are free to camp; the rule guards REAL cooldowns (Bloodrage 60s).
-        if (std::max(spec->info->RecoveryTime, spec->info->CategoryRecoveryTime) <= 1500)
+        // are free to camp out of combat; in combat they take the served-
+        // cast rule below (run 14's metronome rode this bypass too).
+        if (std::max(spec->info->RecoveryTime, spec->info->CategoryRecoveryTime) <= 1500
+            && !bot->IsInCombat())
             return true;
         // B20: chains may interleave free presses — the served cast can
         // sit anywhere later in the line, not only at slot 2.

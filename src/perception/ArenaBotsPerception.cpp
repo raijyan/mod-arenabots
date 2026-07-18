@@ -69,8 +69,23 @@ void Perception::Refresh(Map* map, Roster const& /*roster*/)
         track.castingNow = player->HasUnitState(UNIT_STATE_CASTING)
             && player->GetCurrentSpell(CURRENT_GENERIC_SPELL);
         if (track.castingNow)
-            track.castRemainMs = uint32(std::max(0,
-                player->GetCurrentSpell(CURRENT_GENERIC_SPELL)->GetCastTimeRemaining()));
+        {
+            Spell const* cast = player->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            track.castRemainMs = uint32(std::max(0, cast->GetCastTimeRemaining()));
+            // W8/P7: identity, not just existence — the reflect play,
+            // landed-only dispels, swap detection and kick-school
+            // pricing all key off WHAT is cast and AT WHOM.
+            track.castSpellId = cast->GetSpellInfo()->Id;
+            track.castTargetGuid = cast->m_targets.GetUnitTargetGUID();
+        }
+
+        // P4: the mana war needs power on the table — no layer could see
+        // it (§4.5: "the bot can literally compute this", and it couldn't).
+        track.powerType = Powers(player->getPowerType());
+        track.maxPower = player->GetMaxPower(track.powerType);
+        track.powerPct = track.maxPower
+            ? float(player->GetPower(track.powerType)) / float(track.maxPower)
+            : 0.0f;
 
         // The CC clock (perfect info first — gate 6 degrades): the longest
         // remaining loss-of-control aura. Planners answer "where must I be
@@ -98,7 +113,8 @@ void Perception::Refresh(Map* map, Roster const& /*roster*/)
             {
                 bool const isCloser = spec.HasRole(ROLE_CLOSER);
                 bool const isKick = spec.HasRole(ROLE_INTERRUPT);
-                if (!isCloser && !isKick)
+                bool const isAnswer = spec.HasRole(ROLE_ANSWER);
+                if (!isCloser && !isKick && !isAnswer)
                     continue;
 
                 float readySec = player->HasSpellCooldown(spec.spellId)
@@ -120,6 +136,11 @@ void Perception::Refresh(Map* map, Roster const& /*roster*/)
                     track.kickReadyInSec = readySec;
                     track.kickLockoutMs = 4000;     // 3.3.5 school-lockout kicks; refine per-spell on demand
                 }
+                // P12: answer buttons (ward/BR/WotF-class) share the
+                // same clock scan — forcing-vs-landing CC pricing reads
+                // "his answer is down for N more seconds".
+                if (isAnswer)
+                    track.answerReadyInSec = std::min(track.answerReadyInSec, readySec);
             }
             track.closerReady = track.closerReadyInSec <= 0.0f;
         }
