@@ -94,7 +94,9 @@ struct TermBreakdown
 
 struct PlanLine
 {
-    static constexpr uint8 MAX_DEPTH = 3;   // v1 searches 2
+    // B20: acts cap ≥ searchDepth busy slots + free off-GCD presses in
+    // between — 4 covers the warrior's dance+rage+closer+strike frame.
+    static constexpr uint8 MAX_DEPTH = 4;
 
     std::array<Action, MAX_DEPTH> acts{};
     uint8 len = 0;
@@ -183,8 +185,8 @@ constexpr float REAL_VALUE_EPS_SEC = 0.02f;
 
 // Finding B7: kicking a cast in progress is control denial — priced as
 // the lockout's action-denial plus the victim's wasted cast fraction.
-// The snapshot's castingNow is build-time static (no cast-completion
-// modeling inside the horizon — accepted v1 limit).
+// B20: the victim's cast is a snapshot CLOCK (castRemainSec) — a kick
+// planned after the completion finds no cast and earns nothing.
 constexpr float INTERRUPT_DENY_VALUE_SEC = 2.5f;
 
 // holdPayoff: idling a GCD is not free — the clock's unlock must beat it.

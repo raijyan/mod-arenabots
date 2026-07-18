@@ -51,7 +51,12 @@ struct WorldSnapshot
         float kickReadySec = 3600.0f;
         float closerReadySec = 3600.0f;
         float marchedSec = 0.0f;    // extrapolation budget spent
-        bool castingNow = false;    // build-time static (no completion modeling in-horizon)
+        // B20: the victim's hard cast is a CLOCK, not a flag — a kick
+        // planned for after the completion is a kick on empty air, and
+        // Advance retires the window like every other countdown.
+        float castRemainSec = 0.0f;
+
+        [[nodiscard]] bool CastingNow() const { return castRemainSec > 0.05f; }
     };
 
     float nowSec = 0.0f;
@@ -129,6 +134,7 @@ struct WorldSnapshot
             foe.ccSec = std::max(0.0f, foe.ccSec - dt);
             foe.kickReadySec = std::max(0.0f, foe.kickReadySec - dt);
             foe.closerReadySec = std::max(0.0f, foe.closerReadySec - dt);
+            foe.castRemainSec = std::max(0.0f, foe.castRemainSec - dt);
             if (foe.netDps > 0.0f)
                 foe.hp = std::max(0.0f, foe.hp - foe.netDps * dt);
 

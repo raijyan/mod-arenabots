@@ -68,6 +68,9 @@ void Perception::Refresh(Map* map, Roster const& /*roster*/)
         track.stealthed = player->HasStealthAura();
         track.castingNow = player->HasUnitState(UNIT_STATE_CASTING)
             && player->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if (track.castingNow)
+            track.castRemainMs = uint32(std::max(0,
+                player->GetCurrentSpell(CURRENT_GENERIC_SPELL)->GetCastTimeRemaining()));
 
         // The CC clock (perfect info first — gate 6 degrades): the longest
         // remaining loss-of-control aura. Planners answer "where must I be

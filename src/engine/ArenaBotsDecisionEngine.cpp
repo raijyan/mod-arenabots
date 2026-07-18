@@ -176,7 +176,20 @@ struct Node
     PlanLine line;
     WorldSnapshot snap;         // state AFTER the line so far
     float weighted = 0.0f;
+    bool closed = false;        // no worthwhile follow-up found — stop expanding
 };
+
+// B20 (factor 1): search depth counts TIME SLOTS, not presses. An off-GCD
+// button (stance swap, Charge — durSec ~0) is a free press inside the
+// same action frame; only busy slots (a GCD or a cast) spend depth.
+uint8 BusySlots(PlanLine const& line)
+{
+    uint8 busy = 0;
+    for (uint8 i = 0; i < line.len; ++i)
+        if (line.acts[i].durSec > 0.05f)
+            ++busy;
+    return busy;
+}
 
 int8 FocusFoeIdx(WorldSnapshot const& snap, ObjectGuid focus)
 {
@@ -274,8 +287,10 @@ void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* 
                 continue;
 
             // Finding B7: an interrupt on a target that isn't casting
-            // does literally nothing — never spend the kick cooldown on it.
-            if (spec.HasKind(EffectKind::Interrupt) && !foe.castingNow)
+            // does literally nothing — never spend the kick cooldown on
+            // it. B20: the cast is a clock, so a slot planned after the
+            // completion correctly finds no cast to kick.
+            if (spec.HasKind(EffectKind::Interrupt) && !foe.CastingNow())
                 continue;
 
             cand.target = foe.guid;
@@ -502,8 +517,11 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
     // 3a. ccDenial, interrupt flavour (finding B7): kicking the cast in
     // progress denies the lockout's actions plus the victim's wasted cast.
     if (spec.HasKind(EffectKind::Interrupt) && cand.foeIdx >= 0
-        && snap.foes[cand.foeIdx].castingNow)
+        && snap.foes[cand.foeIdx].CastingNow())
+    {
         terms.ccDenial += INTERRUPT_DENY_VALUE_SEC;
+        snap.foes[cand.foeIdx].castRemainSec = 0.0f;    // the cast dies here
+    }
 
     // 3. ccDenial — CC-seconds x victim threat imminence (DR-efficiency
     // arrives free via the projection's adjusted duration).
@@ -518,10 +536,11 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
     // the first effect class caught postponing.
     if (proj.ccAppliedMs > 0)
     {
-        float const ccSec = float(proj.ccAppliedMs) / 1000.0f;
         float stoppedDps = 0.0f;
-        auto ccOne = [&](WorldSnapshot::Foe& foe)
+        auto ccOne = [&](WorldSnapshot::Foe& foe, float ccSec)
         {
+            if (ccSec <= 0.0f)
+                return;
             terms.ccDenial += ccSec * ThreatImminence(foe);
             if (foe.ccSec <= 0.05f && foe.distToSelf <= MELEE_CONTACT_YD)
                 stoppedDps += MELEE_HITTER_FRAC_PER_SEC * snap.selfMaxHp;
@@ -529,17 +548,25 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
         };
         if (spec.selfAnchoredAoE)
         {
+            // B20 (factor 3): per-VICTIM DR — the first victim's adjusted
+            // duration said nothing about the others' DR states (a
+            // half-DR'd warrior next to a fresh one was priced fresh).
             for (uint8 i = 0; i < snap.foeCount; ++i)
             {
                 WorldSnapshot::Foe& foe = snap.foes[i];
                 if (!foe.alive || !foe.losToSelf
                     || foe.distToSelf > spec.aoeRadiusYd - PBAOE_MARGIN_YD)
                     continue;
-                ccOne(foe);
+                Unit* victim = ObjectAccessor::FindPlayer(foe.guid);
+                if (!victim || victim->IsImmunedToSpell(spec.info, bot))
+                    continue;
+                Projection const victimProj = Project(spec, bot, victim);
+                if (!victimProj.veto)
+                    ccOne(foe, float(victimProj.ccAppliedMs) / 1000.0f);
             }
         }
         else if (cand.foeIdx >= 0)
-            ccOne(snap.foes[cand.foeIdx]);
+            ccOne(snap.foes[cand.foeIdx], float(proj.ccAppliedMs) / 1000.0f);
 
         snap.selfNetDps = std::max(0.0f, snap.selfNetDps - stoppedDps);
     }
@@ -752,7 +779,7 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
         foe.ccSec = float(enemy.ccdRemainingMs) / 1000.0f;
         foe.kickReadySec = enemy.kickReadyInSec;
         foe.closerReadySec = enemy.closerReadyInSec;
-        foe.castingNow = enemy.castingNow;
+        foe.castRemainSec = float(enemy.castRemainMs) / 1000.0f;
         foe.losToSelf = truth.RayLoS(bot->GetPosition(), enemy.pos);
         if (Player* foePlayer = ObjectAccessor::FindPlayer(enemy.guid))
             foe.hp = float(foePlayer->GetHealth());
@@ -941,66 +968,81 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
         beam.resize(BEAM_WIDTH);
 
     // Depth 2+: expand each survivor with its best follow-up on the
-    // ADVANCED snapshot (no per-step discount — the terminal clocks ARE
-    // the discounting). MOVE is always a slot-2 option, so pure depth-1
-    // value never loses by being expanded.
+    // ADVANCED snapshot. B20 (factor 1): searchDepth counts BUSY slots
+    // (GCDs/casts); off-GCD presses are free and keep the node eligible,
+    // so [prep:battle>Charge>MS] is one frame + one GCD and fits at
+    // depth 2. Passes are bounded by MAX_DEPTH acts total. MOVE is
+    // always a follow-up option, so pure depth-1 value never loses by
+    // being expanded.
     if (searchDepth >= 2)
     {
         std::vector<Cand> cands2;
-        for (Node& node : beam)
+        bool expanded = true;
+        while (expanded)
         {
-            if (node.snap.nowSec >= PLAN_HORIZON_SEC || projections >= MAX_PROJECTIONS)
-                continue;
-
-            EnumerateCands(node.snap, *book, bot, state, false, cands2);
-
-            // Finding B19 (run 9: [MOVE>renew] stood 13s at 80% hp, renew
-            // never fired — the B16 postponement shape, third effect
-            // class). Structural rule replacing the per-effect patches:
-            // ALL future-slot value decays with its start time. Value
-            // deliverable now is worth more now; a slot-2 promise fades
-            // toward the horizon, so parking a live cast behind a rolling
-            // MOVE can never beat casting it — the incumbent MOVE-first
-            // line loses to cast-first by the decayed difference.
-            float const futureMult = std::clamp(
-                1.0f - node.snap.nowSec / PLAN_HORIZON_SEC, 0.0f, 1.0f);
-
-            float bestGain = 0.0f;
-            TermBreakdown bestTerms;
-            Action bestAct;
-            WorldSnapshot bestSnap;
-            bool found = false;
-            for (Cand const& cand : cands2)
+            expanded = false;
+            for (Node& node : beam)
             {
-                if (projections >= MAX_PROJECTIONS)
-                    break;
-                ++projections;
+                if (node.closed || node.line.len >= PlanLine::MAX_DEPTH
+                    || BusySlots(node.line) >= searchDepth
+                    || node.snap.nowSec >= PLAN_HORIZON_SEC || projections >= MAX_PROJECTIONS)
+                    continue;
 
-                WorldSnapshot after = node.snap;
-                TermBreakdown terms;
-                float const dur = EvalAction(cand, after, bot, terms);
-                float const gain = Weighted(terms, weights) * futureMult;
-                if (!found || gain > bestGain)
+                EnumerateCands(node.snap, *book, bot, state, false, cands2);
+
+                // Finding B19 (run 9: [MOVE>renew] stood 13s at 80% hp,
+                // renew never fired — the B16 postponement shape, third
+                // effect class). Structural rule replacing the per-effect
+                // patches: ALL future-slot value decays with its start
+                // time. Value deliverable now is worth more now; a
+                // deferred promise fades toward the horizon, so parking a
+                // live cast behind a rolling MOVE can never beat casting
+                // it.
+                float const futureMult = std::clamp(
+                    1.0f - node.snap.nowSec / PLAN_HORIZON_SEC, 0.0f, 1.0f);
+
+                float bestGain = 0.0f;
+                TermBreakdown bestTerms;
+                Action bestAct;
+                WorldSnapshot bestSnap;
+                bool found = false;
+                for (Cand const& cand : cands2)
                 {
-                    found = true;
-                    bestGain = gain;
-                    bestTerms = terms;
-                    bestSnap = after;
-                    bestAct.kind = cand.kind;
-                    bestAct.spellId = cand.spec ? cand.spec->spellId : 0;
-                    bestAct.target = cand.target;
-                    bestAct.startSec = node.snap.nowSec;
-                    bestAct.durSec = dur;
-                    bestAct.holdClockTag = cand.holdTag;
+                    if (projections >= MAX_PROJECTIONS)
+                        break;
+                    ++projections;
+
+                    WorldSnapshot after = node.snap;
+                    TermBreakdown terms;
+                    float const dur = EvalAction(cand, after, bot, terms);
+                    float const gain = Weighted(terms, weights) * futureMult;
+                    if (!found || gain > bestGain)
+                    {
+                        found = true;
+                        bestGain = gain;
+                        bestTerms = terms;
+                        bestSnap = after;
+                        bestAct.kind = cand.kind;
+                        bestAct.spellId = cand.spec ? cand.spec->spellId : 0;
+                        bestAct.target = cand.target;
+                        bestAct.startSec = node.snap.nowSec;
+                        bestAct.durSec = dur;
+                        bestAct.holdClockTag = cand.holdTag;
+                    }
                 }
-            }
-            if (found)
-            {
-                node.line.acts[1] = bestAct;
-                node.line.len = 2;
-                node.line.terms.Add(bestTerms);
-                node.weighted += bestGain;
-                node.snap = bestSnap;
+                // A follow-up must EARN its slot: zero-gain expansions
+                // (typically MOVE-on-MOVE) close the node instead of
+                // padding the line.
+                if (found && bestGain > 0.0f)
+                {
+                    node.line.acts[node.line.len++] = bestAct;
+                    node.line.terms.Add(bestTerms);
+                    node.weighted += bestGain;
+                    node.snap = bestSnap;
+                    expanded = true;
+                }
+                else
+                    node.closed = true;
             }
         }
         std::sort(beam.begin(), beam.end(), [](Node const& a, Node const& b) { return a.weighted > b.weighted; });
@@ -1049,14 +1091,17 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
         // are free to camp; the rule guards REAL cooldowns (Bloodrage 60s).
         if (std::max(spec->info->RecoveryTime, spec->info->CategoryRecoveryTime) <= 1500)
             return true;
-        if (line.len < 2)
-            return false;
-        AbilitySpec const* served = SpecByResolved(*book, line.acts[1].spellId);
-        if (!served)
-            return false;
-        for (uint8 e = 0; e < spec->enableCount; ++e)
-            if (&book->Specs()[spec->enables[e]] == served)
-                return true;
+        // B20: chains may interleave free presses — the served cast can
+        // sit anywhere later in the line, not only at slot 2.
+        for (uint8 i = 1; i < line.len; ++i)
+        {
+            AbilitySpec const* served = SpecByResolved(*book, line.acts[i].spellId);
+            if (!served)
+                continue;
+            for (uint8 e = 0; e < spec->enableCount; ++e)
+                if (&book->Specs()[spec->enables[e]] == served)
+                    return true;
+        }
         return false;
     };
 
