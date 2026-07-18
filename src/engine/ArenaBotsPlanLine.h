@@ -192,6 +192,13 @@ constexpr float CC_IMMINENCE_FLOOR = 0.2f;
 // resourceCost: spend x scarcity (hinged on the pool fraction left).
 constexpr float RESOURCE_SCARCITY_WEIGHT = 2.0f;
 
+// R16 (§6 pooling law): a builder/finisher that spends below the reserve
+// needed for a ready Kick/Gouge is penalised by the reserve-breach
+// fraction x this — a soft push (a high-value finisher still fires), not a
+// veto. Default-pool doctrine: the reserve holds whenever the reactive
+// button is off cooldown; the burst-window exception is R6's to model.
+constexpr float RESERVE_BREACH_WEIGHT = 3.0f;
+
 // P4 manaWar: a whole enemy mana bar burned is worth most of a kill —
 // it IS the disc priest's 2v2 win condition (§4.5). Value only accrues
 // against mana-users with pool left (powerBurnedFrac is 0 otherwise),

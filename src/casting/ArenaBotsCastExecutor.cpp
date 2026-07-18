@@ -76,6 +76,18 @@ void CastExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
         || bot->HasSpellCooldown(order.cast.spellId))
         return;
 
+    // R16.1 (rogue W5-run: 85 NO_POWER builder spam): power drops between
+    // the decide and the pump (a regen tick, a prior press), so the
+    // engine's power gate can read affordable and the executor fire a
+    // builder we can no longer pay for. Re-check live, same as the GCD
+    // gate; the order stays armed for the regen tick that funds it.
+    if (info->PowerType < MAX_POWERS)
+    {
+        int32 const cost = info->CalcPowerCost(bot, info->GetSchoolMask());
+        if (cost > 0 && bot->GetPower(Powers(info->PowerType)) < cost)
+            return;
+    }
+
     if (info->GetMaxDuration() > 0 && !info->HasAura(SPELL_AURA_SCHOOL_ABSORB)
         && target->GetAura(order.cast.spellId, bot->GetGUID()))
         return;

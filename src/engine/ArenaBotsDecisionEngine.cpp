@@ -881,6 +881,18 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
             / float(snap.selfMaxPower), 0.0f, 1.0f);
         terms.resourceCost -= RESOURCE_SCARCITY_WEIGHT * costFrac * (1.0f - afterFrac);
         snap.selfPower = std::max(0, snap.selfPower - int32(spec.powerCost));
+
+        // R16 (§6 pooling law): spending below the Kick/Gouge reserve is
+        // the rogue who can't interrupt the heal — penalise the breach
+        // fraction. The reactive buttons themselves are exempt (spending
+        // ON the Kick is the point), and it is a soft push, so a big
+        // finisher still outbids it.
+        if (snap.powerReserve > 0 && snap.selfMaxPower > 0
+            && !spec.HasRole(ROLE_INTERRUPT) && !spec.HasRole(ROLE_PEEL))
+        {
+            float const under = float(std::max(0, snap.powerReserve - snap.selfPower));
+            terms.resourceCost -= RESERVE_BREACH_WEIGHT * (under / float(snap.selfMaxPower));
+        }
     }
     if (proj.resourceDelta > 0 && spec.generatesPower == Powers(bot->getPowerType()))
     {
@@ -1135,6 +1147,15 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
             specs[i].hostile ? focusUnit : bot);
         if (silenceSec > 0.0f && specs[i].info->PreventionType == SPELL_PREVENTION_TYPE_SILENCE)
             snap.specGateSec[i] = std::max(snap.specGateSec[i], silenceSec);
+
+        // R16 (§6): reserve power for a READY reactive button (Kick/Gouge)
+        // in our own power type — the priciest one, so the pool always
+        // covers the interrupt we might need. Off-cooldown only: no point
+        // pooling for a button that can't fire.
+        if ((specs[i].HasRole(ROLE_INTERRUPT) || specs[i].HasRole(ROLE_PEEL))
+            && specs[i].powerType == Powers(bot->getPowerType())
+            && snap.specReadySec[i] <= 0.05f)
+            snap.powerReserve = std::max(snap.powerReserve, int32(specs[i].powerCost));
     }
 
     for (UnitTrack const& enemy : truth.OpponentsOf(state.team))

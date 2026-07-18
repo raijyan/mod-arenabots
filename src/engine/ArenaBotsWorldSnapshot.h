@@ -84,6 +84,11 @@ struct WorldSnapshot
     float selfNetDps = 0.0f;        // net INCOMING loss rate; <= 0 means not dying
     int32 selfPower = 0;
     int32 selfMaxPower = 1;
+    // R16 (§6 pooling law): power to keep in reserve for the reactive
+    // buttons (Kick/Gouge) — the cost of the priciest READY ROLE_INTERRUPT/
+    // ROLE_PEEL spec, 0 when none is ready. A builder that spends below it
+    // is "the rogue who can't Kick the Greater Heal because he Backstabbed."
+    int32 powerReserve = 0;
     uint32 selfStanceMask = 0;
     float selfCcSec = 0.0f;
     float selfAbsorb = 0.0f;        // standing school-absorb (pushback coverage — B13)
