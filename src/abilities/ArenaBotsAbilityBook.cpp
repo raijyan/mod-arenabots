@@ -189,6 +189,9 @@ void AbilityBook::Build(Player* owner, std::span<AbilityDecl const> decls)
             || info->HasAttribute(SPELL_ATTR0_ON_NEXT_SWING_NO_DAMAGE);
         spec.targetCreatureTypeMask = info->TargetCreatureType;
         spec.needsComboPoints = info->NeedsComboPoints();
+        // R3.1: the core's computed positional bits (SpellMgr seeds them).
+        spec.reqBehindTarget = info->HasAttribute(SPELL_ATTR0_CU_REQ_CASTER_BEHIND_TARGET);
+        spec.reqTargetFacing = info->HasAttribute(SPELL_ATTR0_CU_REQ_TARGET_FACING_CASTER);
         // P3: script-resolved spells — the base spells are dummies, so
         // DeriveEffect found no kinds and every lane skipped them. Patch
         // the kinds the resolved scripts actually deliver; Project prices
@@ -384,6 +387,13 @@ char const* CheckT2(AbilitySpec const& spec, Player* self, Unit* target, Percept
     // restriction — the core's own check is the authority.
     if (spec.targetCreatureTypeMask && !spec.info->CheckTargetCreatureType(target))
         return "bad-target-type";
+
+    // R3.1 (rogue run-21): positional arcs, mirroring the core's own
+    // checks exactly — "behind" is the target NOT facing the caster.
+    if (spec.reqBehindTarget && target->HasInArc(float(M_PI), self))
+        return "not-behind";
+    if (spec.reqTargetFacing && !target->HasInArc(float(M_PI), self))
+        return "not-facing";
 
     return nullptr;
 }

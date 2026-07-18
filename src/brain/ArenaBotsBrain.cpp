@@ -257,6 +257,20 @@ void ArenaBrain::Think()
                                 }
                             }
                         }
+                        else if (bot->HasStealthAura() && bot->GetShapeshiftForm() != FORM_SHADOW_DANCE)
+                        {
+                            // R1: the STEALTH HOLD — the unconditional
+                            // swing latch revealed the rogue in the gate
+                            // phase and ate every Vanish ~50ms after
+                            // purchase (a 2-minute cooldown converted to
+                            // one brain tick). Stealth means hands off:
+                            // drop any standing latch and let the kit's
+                            // openers spend the stealth. Shadow Dance is
+                            // explicitly NOT a hold — Dance wants autos
+                            // rolling.
+                            if (bot->GetVictim())
+                                bot->AttackStop();
+                        }
                         else
                         {
                             // B15: fear/confuse (SetControlled) clears

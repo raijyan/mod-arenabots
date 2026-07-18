@@ -170,6 +170,11 @@ struct AbilitySpec
     // type restriction. Arena foes are players (humanoid) until pet
     // lanes exist.
     uint32 targetCreatureTypeMask = 0;
+    // R3.1 (rogue run-21: Backstab/Gouge oracle-refused at backoff
+    // cadence): the core's positional AttributesCu, live-arc-checked in
+    // T2 — the target's facing is on the unit, free to read.
+    bool reqBehindTarget = false;       // Backstab/Ambush/Garrote
+    bool reqTargetFacing = false;       // Gouge
     uint32 baseCastMs = 0;              // unhastened; QueryClocks recomputes live
     uint32 gcdMs = 0;                   // StartRecoveryTime
     uint32 grantsStanceMask = 0;        // posture: stance bits this cast turns on
