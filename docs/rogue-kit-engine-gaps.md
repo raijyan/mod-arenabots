@@ -1,0 +1,530 @@
+# Rogue class pass — engine gaps (pass-back to the engine session)
+
+Written 2026-07-18 while fleshing out the fourth full class kit
+(`src/casting/kits/ArenaBotsKitRogue.cpp`, from
+`docs/class-guides/wotlk-sub-rogue-gladiator-guide.md`). The warrior
+stressed weapon damage and stances; the priest stressed ally targeting
+and script spells; the hunter stressed ranged geometry. The rogue
+stresses **the tempo half of the engine**: stealth as a controlled
+resource, positional attacks, combo points, the item lane (poisons and
+trinkets), and multi-window scheduling. Each finding below is a thing
+the kit **cannot express** or a layer **cannot deliver** today; the
+kit is written honestly against them (hand conditions + comments
+referencing R-numbers). Findings shared with earlier passes reference
+their W-/P-/H-/N-numbers rather than repeating the evidence.
+
+**Open items only** (resolved sections live in git history — R1
+swing-loop stealth hold + R3.1 positional model bits landed a4c2dfb;
+R15 OOC stealth camp landed with W5). Drills run the ENGINE path, so
+decls and the model are the live surface; kit hand conditions only
+run at depth 0. W5-run proof: stealth camps + re-stealths work (four
+stealths, no auto-attack break), warmup buffs fire on util value
+(`[trinket > prep:Stealth > opener]`), and the kill chain lands
+(`[8643>11300]` Kidney → Eviscerate), zero MODEL-DIVERGE. Stealth and
+Shadow Dance are shapeshift forms, so the B1 stance gate covers opener
+legality with no new machinery.
+
+Posture-order gotcha for the mage/druid passes (was R15's kit half):
+the engine's doctrine-posture camp is the FIRST Posture-kind spec in
+book order, and forms (Shadow Dance, and likely Ice Block / druid
+forms) derive as Posture kind — order the camp posture first, or it
+never fires. Stealth leads the rogue decls for exactly this.
+
+---
+
+## Inventory — every level-80 rogue ability, one fate each
+
+Sources: rogue trainer list (world DB `trainer_spell`, TrainerId 9/10 —
+32 rank-1 heads), Katalina's live spellbook (drill char, guid 8175,
+collapsed to rank-1 heads via `spell_ranks`), Human racials, the
+Poisons skill, and the guide's ability ledger. Rank-1 heads verified
+against this core's `Spell.dbc` (parsed for names) and `spell_ranks`.
+The 2026-07-18 audit pass caught one silent miss: **Every Man for
+Himself was absent** — now DECL'd (the priest/hunter/warrior kits all
+carry it; the rogue's own item PvP trinket stays BLOCKED under R5).
+
+**DECL — in the kit (27):**
+
+| Ability | id | Role in kit |
+|---|---|---|
+| Stealth | 1784 | posture (leads decls — doctrine camp, R15) |
+| Cheap Shot | 1833 | opener stun |
+| Garrote | 703 | caster opener (silence) |
+| Ambush | 8676 | damage opener / Dance filler |
+| Sap | 6770 | pre-fight / stealth-hunt incap |
+| Premeditation | 14183 | CP on the way in |
+| Backstab | 53 | main builder (behind) |
+| Hemorrhage | 16511 | frontal fallback builder |
+| Sinister Strike | 1752 | fallback builder (non-dagger/levelling) |
+| Eviscerate | 2098 | main finisher / execute |
+| Kidney Shot | 408 | window stun / premier peel |
+| Kick | 1766 | interrupt |
+| Gouge | 1776 | cast-stop / melee-eater (facing, model-gated) |
+| Blind | 2094 | priciest peel rung (fear DR) |
+| Dismantle | 51722 | disarm the melee window |
+| Shadowstep | 36554 | reach the kill target |
+| Shadow Dance | 51713 | the kill window |
+| Tricks of the Trade | 57934 | +15% partner (DPS mate) |
+| Shiv | 5938 | re-snare (dry without poisons — R8) |
+| Deadly Throw | 26679 | ranged finisher-snare on runners |
+| Fan of Knives | 51723 | stealth-breaker (PBAoE, true threat only) |
+| Vanish | 1856 | defensive drop-targeting |
+| Cloak of Shadows | 31224 | magic-wipe (enables Vanish) |
+| Evasion | 5277 | anti-melee dodge window |
+| Sprint | 2983 | chased gap-maker |
+| Preparation | 14185 | reset (spend-before-Prep audit) |
+| Every Man for Himself | 59752 | racial trinket (dying-in-CC) — **added this pass** |
+
+**BLOCKED — belongs in the kit, a layer can't deliver it (6, all decl-less):**
+
+| Ability | id(s) | Finding |
+|---|---|---|
+| Instant Poison | 8679 | R8 — item enchant lane (no weapon-poison action) |
+| Deadly Poison | 2823 | R8 |
+| Wound Poison | 13218 | R8 — the class's Mortal Strike (−50% healing) |
+| Crippling Poison | 3408 | R8 — the snare engine (Shiv is dry without it) |
+| Mind-numbing Poison | 5761 | R8 — the anti-caster OH swap (§2) |
+| Anesthetic Poison | 26785 | R8 — dispel-on-hit; niche |
+| Distract | 1725 | R10 — ground-target cast, no `Position` on CastOrder |
+| PvP trinket (item) | 42292 | R5 — item lane (EMFH covers Humans only) |
+| First Aid / bandages | (item) | R5/R8 — item + no channel-recovery action (guide §2 values it) |
+
+(Poisons are one finding, R8, six spell rows — listed individually so
+the trainer diff finds zero unaccounted; the fate is the same.)
+
+**EXCLUDED — off-spec / off-doctrine / non-combat, with reason:**
+
+- *Situational finishers/buffs (off-doctrine for burst Sub):*
+  Rupture 1943 (anti-restealth/plate long-game; blocks OUR restealth,
+  worse than Evis — returns with an enemy-stealther drill), Slice and
+  Dice 5171 (throughput buff, long-attrition only), Expose Armor 8647
+  (armor-debuff finisher, competes with Evis), Feint 1966 (threat drop;
+  no arena value without Glyph of Feint).
+- *Off-spec talent actives (Katalina carries them; not in the 18/0/53
+  build):* Mutilate 1329, Cold Blood 14177, Hunger for Blood 51662,
+  Envenom 32645 (all Assassination), Adrenaline Rush 13750, Blade
+  Flurry 13877, Killing Spree 51690 (all Combat), Ghostly Strike 14278
+  (off-build Sub talent).
+- *No arena use:* Pick Pocket 921, Pick Lock 1804, Detect Traps 2836,
+  Disarm Trap 1842 (ground trap-object; no object perception + marginal).
+- *Passives (not pressable):* Dual Wield 674, Parry 3127, Safe Fall
+  1860, The Human Spirit 20598, Diplomacy 20599, Mace Spec 20864, Sword
+  Spec 20597.
+- *Non-combat (professions / riding / cooking / fishing / mounts /
+  the GM `Charm (Possess)` 530 artifact in the drill book):* one bucket,
+  no arena relevance.
+
+**Counts:** trainer heads (32) + off-spec/racial/poison additions
+reconcile to **27 DECL + 9 BLOCKED rows (7 findings) + EXCLUDED**
+(4 situational + 8 off-spec + 4 no-use + 7 passive + non-combat
+bucket). Zero rogue combat abilities are unaccounted; the only items
+not individually rowed are the profession/riding/language spells,
+bucketed by design. Re-audit trigger: any new trainer entry, or a
+level-80 drill char whose book adds rows Katalina's level-60 one lacks.
+
+---
+
+## R2 — no rear-arc movement objective (the headline)
+
+Backstab, Ambush and Garrote carry the core's
+`SPELL_ATTR0_CU_REQ_CASTER_BEHIND_TARGET` (SpellMgr.cpp:3548-3590);
+Gouge carries `REQ_TARGET_FACING_CASTER`. The guide's §7 standing
+micro-behaviour — orbit to the rear arc during every enemy stun/cast
+(a stunned target cannot turn) — has no movement vocabulary: PlanChase
+closes to contact and plants wherever the path ends, which against a
+target that faces its attacker is the frontal arc ~always.
+
+W5-run evidence (engine session, confirmed): stealth at t=455, first
+clean Ambush not until t=633 — ~9s of circling — with the log
+littered with `result=57 NOT_BEHIND` (Ambush/Backstab) and
+`61 NOT_INFRONT` (Gouge): stealthed, in range, but no rear-arc
+objective puts her behind, so she orbits hoping to stumble into the
+back arc, the stealth window bleeds, and she opens late.
+
+The cold opener no longer depends on R2 (Ambush was gated out of it;
+a control rogue opens with Cheap Shot, no facing requirement). But R2
+is worse than "sustained-loop DPS optimization" — it is **existential
+for her entire in-combat life**, and a smoke-break drill proved it:
+
+**Post-W5 drill (fight-1-1784389209, Katalina vs a juking Peflydis):**
+after her first stealth opener broke stealth, she spent ~50s unable to
+land a hit. She DID reach melee repeatedly (min 2.34y) WITH line of
+sight — so it is not a reach/LoS problem at the contact point — yet
+her only in-combat offense is facing-gated and she never converted:
+**8× Backstab `result=57 NOT_BEHIND`, 5× Gouge `result=61
+NOT_INFRONT`**, zero Hemorrhage, Cheap Shot planned once all match.
+The failure chain, all compounding:
+
+1. Out of stealth in combat, her stealth-only openers (Cheap Shot /
+   Garrote / Ambush / Sap) are ALL locked out — so the control
+   opener that carried the "no-facing" mitigation is unavailable the
+   moment she is engaged.
+2. That leaves Backstab and Gouge, both facing-gated (R2) — refused
+   every time the target faces her, which mid-combat is ~always.
+3. The engine keeps PICKING Backstab (higher projected damage) over
+   Hemorrhage (frontal, would land) and never falls back, because
+   enumeration doesn't veto the refused positional cast (R3.1
+   remainder — the single cheapest lever here: veto frontal Backstab
+   and Hemorrhage wins by default, giving her real pressure with no
+   rear arc at all).
+4. The opener economy never recovers: restealth is OOC-only (can't in
+   combat) and the kit's Vanish is gated to dying (R6 — the OFFENSIVE
+   restealth-Vanish that re-opens a stalled fight needs the scheduler).
+   So she cycles brief restealths and idles.
+
+Deliverables, smallest first: (1) a **rear-arc offset** in the KILL
+chase destination (approach the focus's back hemisphere instead of
+the raw contact point — the target's facing is on the live unit); (2)
+the **stunned/casting → slide-behind** micro-move (the window where
+the orbit is free); (3) facing-aware contact scoring so "behind" is
+priced, not just reached. This is the movement session's A-family;
+pairs naturally with the standing A1/A22/A24 flags. NB even before
+the rear arc lands, **R3.1's enumeration veto (below) buys most of the
+pressure back** by routing her to Hemorrhage — do that first.
+
+## R3 — cast-gate facts still missing from model/engine
+
+1. **Engine enumeration doesn't consume the positional bits (now
+   tier-1 by evidence)** — `reqBehindTarget`/`reqTargetFacing` are
+   arc-checked in CheckT2 (walk path), but the beam's candidate
+   enumeration has its own gates and still proposes frontal Backstab.
+   The W5 drill (see R2) made this the difference between pressure and
+   a 50s smoke break: 8 NOT_BEHIND + 5 NOT_INFRONT refusals, zero
+   Hemorrhage, because the engine picks the refused Backstab over the
+   frontal builder and eats the 1s backoff instead of falling back. A
+   live-arc (or snapshot-facing) veto in enumeration makes Hemorrhage
+   win by default — most of the lost pressure recovered with no rear-
+   arc movement at all. This is the cheapest high-value fix on the
+   list. Pricing "will be behind after this MOVE" is
+   R2.3's job.
+2. `EquippedItemClass` — Backstab/Ambush/Mutilate require a dagger in
+   the main hand; a sword-carrying drill rogue gets every builder
+   refused (`SPELL_FAILED_EQUIPPED_ITEM_CLASS`) and no layer can say
+   why. Same derivation family; also a drill-curation watchlist item.
+3. `SPELL_ATTR0_ONLY_STEALTHED` (Sap) and Sap's target-must-be-out-
+   of-combat rule — neither derived, so once R15 lets the rogue
+   stealth, the engine will blind-plan Sap at in-combat targets and
+   eat the refusal. The walk's SapUsable reads live `IsInCombat()`;
+   the model wants both as spec facts (the combat state is on the
+   track's live unit — cheap).
+
+## R4 — verify-on-server list (first drill)
+
+- **Dance-sap**: the core's only stealth-required check is
+  `ATTR0_ONLY_STEALTHED && !HasStealthAura()` (Spell.cpp:5735). In
+  Shadow Dance the form is on but the stealth AURA is not — if Sap's
+  attr is set in our DBC, the guide's mid-combat Dance-sap
+  (§8 checklist item 3) fails on our core. One drill cast decides it.
+- **Vanish timing**: 1856 triggers the stealth aura with a delay on
+  some cores — whether an instant opener off Vanish works, and
+  whether the R1 re-attack race eats it first.
+- §15's standing items: Mana Burn vs Sap/Gouge/Blind break behaviour,
+  the exact DR reset window, Waylay/Wound/Crippling percentages.
+
+## R5 — the item lane is invisible (= priest N3, third class, now load-bearing)
+
+The rogue is the most item-dependent class yet, and items don't exist
+to any layer:
+
+- **Own PvP trinket** (item 42292): the §10 trinket doctrine
+  (`damage_in_flight × cc_remaining > buffer → trinket into an
+  action`) has no button. NB the racial half (Every Man for Himself)
+  IS now decl'd — so Human rogues have a CC-break, but non-Humans
+  have none until the item lane exists.
+- **Enemy trinkets/defensives**: §8's checklist item 1 — "kill
+  target's trinket status known" — is the №1 gate on every window,
+  and enemy item cooldowns are exactly what the P12 answer clocks
+  can't see (kits tag spells, not items).
+- **Bandages / First Aid** (§2: an 8s channel that heals a third of
+  the bar, a standing recovery option behind pillars). Needs the item
+  lane AND a channel-recovery action ("safe 8s + Recently Bandaged
+  absent" → bandage) that no layer expresses.
+
+## R6 — the window scheduler has no owner
+
+The class generates 4-5 opener-grade windows per fight (opener,
+Dance, Vanish, Prep-Vanish, second Dance) and every one is a
+multi-tick PLAN, not a button: offensive Vanish is
+restealth → Master of Subtlety → Premed → sap → re-opener; the Dance
+checklist wants trinket/defensive ledger reads and partner burst
+alignment; the Dance cadence rule (spend a non-kill Dance for control
+value rather than hoard it) and meta-rule 2's counter-purchases
+(sap-eats-Berserker-Rage pricing) are value judgements over the R5
+ledger. The kit ships the encodable slices (energy ≥ 90, focus in
+reach, healer controlled-or-far) and the DEFENSIVE halves of
+Vanish/Cloak/Evasion; the offensive scripts need the scheduler. This
+is `docs/arena-game-sense.md` territory — the rogue is its richest
+client and should drive its design.
+
+## R7 — the CC calendar has no owner (= H9, second class)
+
+§3's five DR rules are the class identity, and only per-entry
+legality exists (`drLevelNow ≤ 1`). Cross-target chains (Sap healer →
+CS+Kidney kill target → Blind third, nothing overlapping), the
+Blind↔Psychic-Scream fear-lane contract with the priest (§13: Blind
+first full, Scream later), the Sap↔Gouge↔Poly incap budget, and the
+team-side damage embargo on breakable-CC victims all need the shared
+calendar. `Directive.ccDrSchool` exists and nothing writes it. The
+kit's own hands are clean (RogueFireGuard checks the actual breakable
+mechanics — note for other kits: `track.ccd` as a fire-hold is WRONG
+for a rogue, a Kidney-stunned target is the kill window).
+
+## R8 — poisons: no weapon-enchant lane (the silent half of the damage)
+
+Wound Poison is the class's Mortal Strike (§1 job 2) and Crippling is
+its snare engine — both are ITEM-applied temporary enchants, and no
+layer can apply items to weapons. Consequences: the healing-debuff
+war never starts (W5/H6's healDenial term has nothing to price), the
+70% snare doesn't exist, and Shiv is a dead global (the kit gates it
+behind the snare scan so it only fires where Crippling would matter —
+expect `snared`/`not-fleeing` holds all match). Interim: the drill
+harness should pre-apply poisons at spawn (same curation class as
+Conscript's ranged weapon); engine-side wants an item-use action lane
+(shared with R5's trinket press) plus the §2 matchup selection
+(Mind-Numbing vs double-caster) as pre-match logic.
+
+## R9 — stealth-aware movement
+
+Beyond R2's rear arc: approach pathing outside enemy **detect radii**
+(the single biggest oracle edge, §12.5 — the core's stealth detection
+math is mirrorable from `Unit::CanSeeOrDetect`), the −30% stealth
+speed in every arrival clock, sap-as-intercept positioning (hold
+between healer and path, never trail — §5), the team disengage/
+restealth protocol (§7), and the ward-rescue sequence (unstealth →
+Shadowstep the ATTACKER → Sprint → body-block, §10 — a 3-step plan
+with state, H12's family; also needs ally-lane targeting for
+step-to-attacker, R11). None have vocabulary today; the kit ships
+Stealth as a bare out-of-combat posture press and Shadowstep as
+focus-reach only.
+
+## R10 — ground-targeted casts (= H11, second consumer)
+
+Distract is the third ground-point cast (with Flare/Volley) the
+`CastOrder` model cannot express. Same design once: a `Position` on
+CastOrder. Low priority — but the §7 drink-denial and gate-turn plays
+are free wins once it exists.
+
+## R11 — tracks carry no class/role
+
+Three proxies in this kit exist only because `UnitTrack` has neither
+class id nor role: the enemy healer = fattest-live-mana-pool (wrong
+against ret/enhancement/boomkin comps), the Garrote caster-opener
+check = `powerType == MANA`, and Tricks of the Trade can't recognise
+a mage mate (mana user = assumed healer, so `no-dps-mate` against the
+actual RMP partner). Perception reads live `Player*`s every refresh —
+`getClass()` onto the track is a one-liner; book-derived roles can
+follow. Cheapest fix on this list with three consumers waiting.
+
+## R12 — interrupt timing: completion − ε (= H10, second class)
+
+Kick wants the same hold-until-clock emission Silencing Shot asked
+for, plus heal-school preference via `castSpellId` school lookup.
+Unchanged shape; now two classes deep, and the rogue adds Gouge as
+the no-Kick fallback whose incap lane makes a WRONG interrupt choice
+cost the Sap budget (the pricing needs R7's calendar).
+
+## R13 — combo points: the gate exists (run-15 Overpower work), the value doesn't
+
+`DecisionEngine.cpp:328` already skips `needsComboPoints` specs at
+0 CP with the TfB-class IGNORE_AURASTATE lift — no `NO_COMBO_POINTS`
+refusals in the drills. What is missing, run-22-evidenced:
+
+1. **Per-CP value scaling in Project** — Eviscerate's damage and
+   Kidney's duration (1s + 1s/CP) both scale with the pool the core
+   computes in its effect/aura handlers, not in `CalcValue`/
+   `GetMaxDuration`, so Project prices a 5-CP Eviscerate as a ~1-CP
+   one. Run 22: Eviscerate never won a slot (Backstab always
+   out-scored it); run 21 it fired only inside a Kidney line. The
+   execute (sub-35 5-CP Evis, the guide's kill button) cannot be
+   planned at its real weight.
+2. **No CP accrual across plan slots** — enumeration reads live CP
+   once, so `[Backstab>Eviscerate]` is unplannable at 0-2 CP even
+   though slot 1 grants the points (evidence: `[11281>11281]` planned
+   repeatedly, `[11281>11300]` never). CP wants to be snapshot state
+   the builder's Advance increments (+1, +2 for openers via
+   Initiative — talent-readable), the finisher's gate/value reads
+   marched.
+3. CP-on-focus as a track/snapshot field generally (Ruthlessness
+   refund, swap pricing — combo points live on the TARGET, a swap
+   forfeits them: the §3 swap-discipline cost is unpriceable today).
+
+## R14 — NEW: the engine has no breakable-CC damage embargo
+
+The guide's first hard rule (§1: "no damaging action may land on a
+target under breakable CC") is enforced by the kit walk
+(`RogueFireGuard`, mechanics-based) — but the walk doesn't run in
+drills; the beam does, and no term or veto knows CC breaks on damage.
+Run-22 evidence, both runs: `[2094>11281]` — **Blind then Backstab
+into the Blind**, planned as one line (10s of fear-lane CC bought for
+~13 energy and cashed out for one builder), and `[1776>11281]`
+(Gouge → Backstab, same sin on the incap lane). This also poisons
+partner economics the moment team drills start (priest Scream + our
+autos, SW:P on a sap plan — §13's no-DoT-on-CC-victims law).
+
+Fix direction: the model already derives `mechanicMask` per spec and
+the snapshot carries foe `ccSec` — what's missing is the breakable
+flavour on the FOE side (which mechanics the running CC has; a
+marched `ccBreakable` bool + remaining) and a hostile-damage veto (or
+strongly negative term) against such a foe while the CC has value
+left. The mirror decision — deliberately calling the break (the plan
+converts a sap into an opener) — is R6's scheduler call; the default
+must be the embargo. Note for the other kits: the warrior/hunter
+`FocusFireGuard` holds on ANY `track.ccd`, which for stun-lane
+classes is wrong in the other direction (a Kidney-stunned target is
+the window) — the engine-side fix should be mechanics-typed from the
+start, not `ccd`-blanket.
+
+## R16 — the energy pooling law (§6) is walk-only
+
+The W5-run showed 85 `NO_POWER` builder failures. Two separate causes,
+one theirs, one a kit→engine gap:
+
+1. **Executor stale-power read (theirs — flagged by the engine
+   session):** the pump fires builders the snapshot's power gate
+   should have blocked, suggesting the executor re-checks against a
+   stale energy value. Restealth NOT refunding energy is correct
+   3.3.5 mechanics, not a bug — don't chase it.
+2. **The §6 reserve law never crosses to the engine (kit→engine
+   gap):** `PooledEnough` (energy_after ≥ 45 outside declared windows,
+   so Kick/Gouge stay affordable — "never be the rogue who can't Kick
+   the Greater Heal because he Backstabbed twice") is a HAND condition;
+   the beam has a can-I-afford-it power gate but no reserve POLICY, so
+   it dumps energy on builders and is then dry for the reactive
+   interrupt. Same shape as every walk-only policy (the warrior's rage
+   reserve would be the twin). Fix direction: a per-spec "reserve N of
+   power P for ROLE_INTERRUPT/ROLE_PEEL" term, or a snapshot
+   pooling-floor the builder's Advance prices against — the value the
+   guide's whole §6 pool doctrine turns on.
+
+## R17 — builder choice is raw-damage only (= W5 debuff-value, rogue flavour)
+
+The kit ships three builders — Backstab (behind), Hemorrhage
+(frontal, Sub), Sinister Strike (frontal floor, now decoupled for
+progressive levelling). The engine chooses among them on projected
+DAMAGE alone, so it cannot see **Hemorrhage's damage-taken debuff** —
+a team damage-amp that matters most in exactly this triple-DPS melee-
+cleave comp — and already picks Sinister Strike over Hemorrhage when
+SS's raw number is higher (it cast 11294, not Hemo, in the smoke-break
+drill). Same W5/H6 buff-debuff-value family: no term prices "this
+builder also amps the team / denies healing." Until it exists, both
+frontal builders are interchangeable damage and the Hemo debuff uptime
+is incidental. Low priority (any builder makes CPs); noted so the SS
+decoupling doesn't read as a silent doctrine regression.
+
+## R18 — control has no TEAM-ENABLING value → the control rogue plays like a damage rogue (headline)
+
+The single biggest thing keeping the rogue from playing her role. The
+engine prices a stun by its (near-zero) direct damage plus a flat CC
+term, so **Cheap Shot — pure control, ~0 damage — never fires**: 0
+casts, not one plan line, across a full match (fight-1-1784391458).
+She opens everyone, including a warrior (Peflydis, rage), with Garrote
+instead, because Garrote carries a bleed + a silence the engine values
+flat. Two model gaps underneath, both confirmed by Mike's doctrine:
+
+1. **A stun's real value is the TEAM DAMAGE it enables while the target
+   is held, not its duration or its own damage.** Cheap Shot → Kidney
+   is ~10s of the kill target STANDING STILL; for a 3-DPS cleave — and
+   especially a hunter that can't hold attack position (this comp) — a
+   stationary target is the difference between the team landing its
+   damage and chasing air. That position-denial value dwarfs a small
+   DoT on a free-moving target, and the engine cannot see it. Fix
+   direction: price a stun/root by the pursuit-time / attack-window it
+   buys the TEAM (reuse the reach/contact clocks the movement layer
+   already computes — a held target's contact-window goes to ~100% for
+   every ally), scaled by how much the team's DPS depends on the target
+   being stationary. This subsumes the earlier "engine opens with
+   Ambush / prefers damage over control" note — same root: control is
+   priced as its own damage, not as what it unlocks.
+2. **Silence value must be contextual, not flat.** Garrote's silence is
+   ~0 against a non-caster (a warrior) and against a caster with no
+   cast to deny; today it is priced the same everywhere, so Garrote
+   out-values Cheap Shot on targets where the silence does nothing. The
+   track already carries `powerType` (P4) and `castingNow`/`castSpellId`
+   (P7) — enough to gate silence value to "a mana target actively
+   casting something worth stopping."
+3. **The stun CHAIN is worth more than the sum of its stuns — it forces
+   a trinket decision under time pressure (Mike).** Cheap Shot → Kidney
+   is not two stuns, it is a DR/trinket trap: the opponent must decide
+   mid-Cheap-Shot whether to trinket the 4s now or gamble on saving it
+   for the Kidney, and forcing that call wrong (trinket burned on the
+   CS then eat a full Kidney, or sit the CS and get chained) is often
+   the game. So a stun opener that sets up a follow-up stun on the same
+   target is worth strictly more than a lone stun of equal duration —
+   the value model should add a bonus when a stun is the FIRST link of a
+   plannable chain (a second stun off cooldown / enough combo points to
+   Kidney), i.e. value the *decision it forces*, not just the lockdown
+   seconds. This is also why it must be the OPENER: the trap only exists
+   before the opponent has spent their trinket. Ties into the DR
+   calendar (R7 / H9) — the chain's worth depends on the target's stun
+   DR being fresh.
+
+With all three, the §5 opener table falls out of value: Cheap Shot the
+default control opener, Garrote only when a silence genuinely pays.
+
+**Kit side already moved to match (this pass):** Cheap Shot is now the
+default opener above Garrote, and Garrote is demoted to a reactive
+silence (`castingNow`, dropped ROLE_OPENER) — so the WALK path is
+doctrinally correct. But the drills run the BEAM, which ignores kit
+order and picks by value, so Cheap Shot will keep losing until this
+value fix lands. The comp-dependent opener nuance the guide gives
+Garrote (RMP silence-DR economy, saving opener-stun DR for a scripted
+Dance) is the team-brain layer on top (R7).
+
+---
+
+## Suggested triage (my read; Mike decides)
+
+- **Tier 1 — existential:** **R18 (control team-value) — she plays
+  like a damage rogue without it**; Cheap Shot / the CS→KS lockdown is
+  the whole point of a control rogue in a cleave comp and it never
+  fires. Then **R3.1 enumeration veto** (cheapest lever — vetoes
+  frontal Backstab so Hemorrhage lands; the difference between real
+  pressure and a 50s smoke break, no movement work). Then R2.1
+  (rear-arc chase offset) — the sustained-loop fix that lifts
+  Backstab/Ambush above the Hemorrhage floor.
+- **Tier 2 — cheap correctness:** R14 (breakable-CC embargo — it is
+  actively wasting Blind/Gouge in today's drills), R13.1-13.2 (per-CP
+  value + marched CP), R16 (energy reserve term — the W5-run NO_POWER
+  spam, once the executor stale read is ruled out), R11 (class id on
+  tracks), R8-interim (harness pre-applies poisons).
+- **Tier 3 — with drills running:** R4 verifications, R2.2-2.3
+  (slide-behind + facing-priced contact), R3.2-3.3, R12.
+- **Tier 4 — the schedulers:** R6 (window scheduler — design driver),
+  R7 (CC calendar, shared with hunter H9), R5 proper (item lane).
+- Opportunistic: R9, R10, and the `MAX_ENABLES`=4 cap (five specs want
+  the stealth enabler edge — CS/Garrote/Ambush/Sap/Premeditation — so
+  Premed, last in decl order, silently gets none; harmless today).
+
+## Drill watchlist (refreshed — runs 21/22 findings folded in)
+
+- **Katalina is under-levelled**: `book: built 21 specs (26 decls,
+  spellbook 162)` + Backstab r8/Evis r8 caps her around 60 — the five
+  missing specs are the level-trained ones (Deadly Throw 64, Cloak of
+  Shadows 66, Dismantle 71, Tricks 75, Fan of Knives 80). The
+  defensive block and both R5-adjacent buttons don't exist for her.
+  Level 80 + **daggers MH/OH** (R3.2) + **pre-applied poisons** (R8)
+  + the 18/0/53 build is the curation ask.
+- **Opener is now Cheap Shot / Garrote, never a cold Ambush** (the
+  AmbushUsable gate). The W5-run "stealth at t=455, first Ambush
+  t=633" circle should collapse to a Cheap Shot on the tick she is in
+  range (1833, no facing needed). A cold `8676` (Ambush) opener on an
+  UN-controlled target is now the bug; an Ambush only after a stun
+  lands (focus ccd) or in Shadow Dance is correct.
+- Stealth camps validated (R15 ✓): 1784 PREP camp at gates, no
+  auto-break through the approach. R4's Dance-sap / `ONLY_STEALTHED`
+  and Sap-at-in-combat-target refusals (R3.3) are now testable.
+- **R14 signature to confirm gone after the embargo**: `[2094>` or
+  `[1776>` lines with a damage follow-up on the same target.
+- Eviscerate planning frequency is the R13 KPI: today it only rides
+  Kidney lines (run 21) or never (run 22); per-CP value should make
+  sub-35 5-CP Evis the winning slot it is in the guide.
+- `no-dps-mate` on TricksOfTheTrade all match vs a priest partner is
+  correct (R11); a fired Tricks on the priest would be the bug.
+- Frontal-arc dwell is the R2 KPI — Backstab landed chasing (behind a
+  runner) but refused in standing fights (57/61); Hemorrhage carrying
+  standing-fight damage is the signature, not a kit fault.
+- Finisher refusals `NO_COMBO_POINTS` should NEVER appear (run-15
+  engine gate + walk hand gates) — one means the combo target and
+  the focus diverged (GetComboPoints is target-keyed).
+- Blind/Gouge `dr:deep` refusals in priest-partner drills are the
+  fear/incap lanes working; log them, don't lift the gate.

@@ -73,8 +73,12 @@ private:
         uint32 busyUntilMs = 0;         // MOVE/HOLD slot pacing: no idle full search inside it
         uint32 nextClockEdgeMs = 0;     // B16: earliest own-button unlock (cd or aura gate) — full-search trigger
         uint32 lastCcPassMs = 0;        // throttle for the CC-PASS tracer (run-11 held scream)
-        uint32 refusedSpellId = 0;      // oracle-refusal backoff: greyed button + expiry
-        uint32 refusedUntilMs = 0;
+        // Oracle-refusal backoff: buttons the server just refused, keyed
+        // spellId → grey-out expiry. A SET, not one slot — W6's Shield
+        // Wall/Shield Block storm proved two ping-ponging refused spells
+        // defeat a single slot (each refusal overwrote the other's grey-
+        // out, so the argmax re-picked whichever was live). Pruned on write.
+        std::unordered_map<uint32, uint32> refusedUntilMs;
         std::string lastPlanLog;        // transition filter for PLAN lines
         std::string lastOracleMiss;     // transition filter for ORACLE-MISS
     };

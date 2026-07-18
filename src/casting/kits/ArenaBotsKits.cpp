@@ -15,12 +15,14 @@
 namespace Arenabots
 {
 
+void RegisterKitHunter();
 void RegisterKitPriest();
 void RegisterKitRogue();
 void RegisterKitWarrior();
 
 void RegisterAllKits()
 {
+    RegisterKitHunter();
     RegisterKitPriest();
     RegisterKitRogue();
     RegisterKitWarrior();

@@ -1391,10 +1391,13 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
     // — the search must not re-pick it while the model gap that caused
     // the refusal still stands (the ORACLE-MISS line is the bug report;
     // the backoff is what keeps the report from starving the slot).
-    if (standing.refusedSpellId && nowMs < standing.refusedUntilMs)
+    if (!standing.refusedUntilMs.empty())
         std::erase_if(cands, [&](Cand const& c)
         {
-            return c.spec && c.spec->spellId == standing.refusedSpellId;
+            if (!c.spec)
+                return false;
+            auto const it = standing.refusedUntilMs.find(c.spec->spellId);
+            return it != standing.refusedUntilMs.end() && nowMs < it->second;
         });
 
     uint32 projections = 0;
@@ -1717,7 +1720,8 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
                     why = "power";
                 else if (spec.onNextSwing && bot->GetCurrentSpell(CURRENT_MELEE_SPELL))
                     why = "swing-queued";
-                else if (standing.refusedSpellId == spec.spellId && nowMs < standing.refusedUntilMs)
+                else if (auto const it = standing.refusedUntilMs.find(spec.spellId);
+                    it != standing.refusedUntilMs.end() && nowMs < it->second)
                     why = "refusal-backoff";
                 log.Event("CC-PASS", Acore::StringFormat(
                     "bot={} spell={} victims={} NOT-ENUMERATED why={} power={}/{} best={}={:.2f}",
@@ -1879,8 +1883,12 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
             // "the argmax re-picks the refused button forever and the
             // slot starves". The next search (50ms away — the cleared
             // order leaves the GCD edge open) picks the next-best line.
-            standing.refusedSpellId = out.spellId;
-            standing.refusedUntilMs = nowMs + ORACLE_REFUSAL_BACKOFF_MS;
+            // Prune expired entries here so the set can't grow unbounded,
+            // then grey THIS spell — every currently-refused button stays
+            // greyed, so two (or more) ping-ponging refusals can no longer
+            // overwrite each other and storm the slot (W6 root cause).
+            std::erase_if(standing.refusedUntilMs, [&](auto const& kv) { return nowMs >= kv.second; });
+            standing.refusedUntilMs[out.spellId] = nowMs + ORACLE_REFUSAL_BACKOFF_MS;
             out = CastOrder();
             out.abortCurrent = abortNow;
             state.castBid = CastBid();
