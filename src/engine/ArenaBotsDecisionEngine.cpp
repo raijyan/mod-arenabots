@@ -177,6 +177,7 @@ struct Node
     WorldSnapshot snap;         // state AFTER the line so far
     float weighted = 0.0f;
     bool closed = false;        // no worthwhile follow-up found — stop expanding
+    TermBreakdown firstTerms;   // B21: slot 1's OWN terms — the emission gate's evidence
 };
 
 // B20 (factor 1): search depth counts TIME SLOTS, not presses. An off-GCD
@@ -298,7 +299,18 @@ void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* 
         }
         else if (spec.selfAnchoredAoE)
         {
-            if (!PbaoeVictimCount(snap, spec))
+            // B21 (run 10): per-victim pricing (B20.3) honestly valued a
+            // 1-of-3 scream at the gates (+6.5 for the imminent chaser) —
+            // but burning the AoE fear CD and its DR on one victim while
+            // two more converge is bad doctrine at any price. PBAoE CC
+            // wants the pack: 2+ victims, unless that IS every living
+            // enemy (the 1v1 endgame scream stays legal).
+            uint32 alive = 0;
+            for (uint8 f = 0; f < snap.foeCount; ++f)
+                if (snap.foes[f].alive)
+                    ++alive;
+            uint32 const victims = PbaoeVictimCount(snap, spec);
+            if (victims < 2 && victims < alive)
                 continue;
             cand.target = bot->GetGUID();
         }
@@ -962,6 +974,7 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
                 }
 
         node.weighted = Weighted(node.line.terms, weights);
+        node.firstTerms = node.line.terms;
 
         bool const freeToMove = cand.kind == ActKind::MOVE
             || (cand.spec && cand.spec->usableMoving);
@@ -1074,12 +1087,20 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
     // carry real term value or the GCD stays empty. Ten full-health hard
     // casts at the gates rode +0.02 of prior over MOVE's 0.00, planting
     // her mid-sprint ("what's she doing?" — this).
-    auto emittable = [&](PlanLine const& line)
+    auto emittable = [&](Node const& node)
     {
+        PlanLine const& line = node.line;
         Action const& first = line.acts[0];
         if (first.kind == ActKind::CAST || first.kind == ActKind::PREP)
         {
-            TermBreakdown real = line.terms;
+            // B21 (run 10): the gate judges the FIRST ACT on its own
+            // terms, not the line's — [flashheal>shield] rode the slot-2
+            // shield's value through a line-level gate and she cast two
+            // full-health flash heals as time-fillers while Weakened
+            // Soul ran out (the correct [hold(gate)>shield] was standing
+            // right there). A PREP's worth genuinely lives in its later
+            // slots — B2's served-cast rule below carries those.
+            TermBreakdown real = first.kind == ActKind::PREP ? line.terms : node.firstTerms;
             real.incumbency = 0.0f;
             // Banked background motion is the MOVER's value, not the
             // cast's — without this, any zero-value instant rides the
@@ -1121,7 +1142,7 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
     };
 
     uint32 bestIdx = 0;
-    while (bestIdx < beam.size() && !emittable(beam[bestIdx].line))
+    while (bestIdx < beam.size() && !emittable(beam[bestIdx]))
         ++bestIdx;
     bool const noneEmittable = bestIdx >= beam.size();
     Node const& best = beam[noneEmittable ? 0 : bestIdx];
