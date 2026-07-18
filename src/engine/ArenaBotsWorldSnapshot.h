@@ -57,6 +57,10 @@ struct WorldSnapshot
         // contact clocks subtract it; melee stays 5 and prices as before.
         float reachYd = 5.0f;
         float ccSec = 0.0f;
+        // R14: the running CC breaks on damage (fear/knockout/poly/sap
+        // mechanics — NOT stuns). Valid while ccSec runs; gates the
+        // hostile-damage embargo.
+        bool ccBreakable = false;
         float kickReadySec = 3600.0f;
         float closerReadySec = 3600.0f;
         float marchedSec = 0.0f;    // extrapolation budget spent

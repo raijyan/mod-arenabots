@@ -120,7 +120,17 @@ void Perception::Refresh(Map* map, Roster const& /*roster*/)
             for (AuraType type : { SPELL_AURA_MOD_FEAR, SPELL_AURA_MOD_STUN, SPELL_AURA_MOD_CONFUSE })
                 for (AuraEffect const* effect : player->GetAuraEffectsByType(type))
                     if (effect->GetBase()->GetDuration() > 0)
+                    {
                         track.ccdRemainingMs = std::max(track.ccdRemainingMs, uint32(effect->GetBase()->GetDuration()));
+                        // R14: mechanics-typed breakability — fear/
+                        // knockout(sap/gouge)/poly/disorient(Blind)
+                        // break on damage; stuns are the WINDOW.
+                        uint32 const mech = effect->GetSpellInfo()->Mechanic;
+                        if (mech == MECHANIC_FEAR || mech == MECHANIC_KNOCKOUT
+                            || mech == MECHANIC_POLYMORPH || mech == MECHANIC_SAPPED
+                            || mech == MECHANIC_DISORIENTED || mech == MECHANIC_HORROR)
+                            track.ccdBreakable = true;
+                    }
         }
 
         // Kit-armed hazard clocks (A18 generalised, gate 5.3): the unit's

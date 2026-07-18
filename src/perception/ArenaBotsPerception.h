@@ -62,6 +62,7 @@ struct UnitTrack
     bool alive = true;
     bool ccd = false;           // feared/stunned/confused — cannot pursue or act right now
     uint32 ccdRemainingMs = 0;  // the CC clock: longest fear/stun/confuse aura remaining
+    bool ccdBreakable = false;  // R14: that CC breaks on damage (fear/knockout/poly/sap mechanics)
     bool castingNow = false;    // a generic (hard) cast is in progress — the kick target signal
     uint32 castRemainMs = 0;    // B20: its remaining time — the kick's real window
     // W8/P7: cast IDENTITY — what is being cast and at whom. Feeds the

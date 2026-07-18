@@ -329,6 +329,18 @@ void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* 
                 && !HasIgnoreAuraState(bot, spec.info, -1))
                 continue;
 
+            // R14 — the breakable-CC damage EMBARGO (runs 21/22:
+            // [Blind>Backstab] planned as one line — 10s of CC bought
+            // and cashed for one builder). Damage never lands on a foe
+            // whose running CC breaks on damage while the clock has
+            // value left; deliberately calling the break is the R6
+            // scheduler's future call, the DEFAULT is the embargo.
+            // Mechanics-typed, not ccd-blanket: a Kidney-stunned target
+            // is the WINDOW, not an embargo.
+            if (spec.hostile && spec.HasKind(EffectKind::Damage)
+                && foe.ccBreakable && foe.ccSec > 0.25f)
+                continue;
+
             // Run 14 (Shackle Undead refused x10 by the oracle): DBC
             // target-creature-type restrictions vs the arena's foes,
             // who are players — humanoid — until pet lanes exist. The
@@ -767,6 +779,15 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
             if (foe.ccSec <= 0.05f && dealing)
                 stoppedDps += MELEE_HITTER_FRAC_PER_SEC * snap.selfMaxHp;
             foe.ccSec = std::max(foe.ccSec, ccSec);
+            // R14: a PLANNED breakable CC stamps the advanced snapshot
+            // too, or [Blind>Backstab] embargoes live CC but not its
+            // own line — the exact sin runs 21/22 logged.
+            constexpr uint64 BREAKABLE_MECHANICS = (1ULL << MECHANIC_FEAR)
+                | (1ULL << MECHANIC_KNOCKOUT) | (1ULL << MECHANIC_POLYMORPH)
+                | (1ULL << MECHANIC_SAPPED) | (1ULL << MECHANIC_DISORIENTED)
+                | (1ULL << MECHANIC_HORROR);
+            if (spec.mechanicMask & BREAKABLE_MECHANICS)
+                foe.ccBreakable = true;
         };
         if (spec.selfAnchoredAoE)
         {
@@ -1072,6 +1093,7 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
         foe.reachYd = enemy.reachYd;
         foe.distToSelf = bot->GetExactDist2d(&enemy.pos);
         foe.ccSec = float(enemy.ccdRemainingMs) / 1000.0f;
+        foe.ccBreakable = enemy.ccdBreakable;
         foe.kickReadySec = enemy.kickReadyInSec;
         foe.closerReadySec = enemy.closerReadyInSec;
         foe.castRemainSec = float(enemy.castRemainMs) / 1000.0f;
@@ -1496,8 +1518,13 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
                 // incumbency noise. In combat a posture must serve a
                 // cast in its line like any other PREP.
                 AbilitySpec const* spec = SpecByResolved(*book, first.spellId);
+                // R15.2: the 1500ms bound (stance-metronome guard) locked
+                // Stealth (10s CD) out of the gate camp — a posture that
+                // is cooldown-READY may camp too; it cannot metronome
+                // (re-press needs the form lost, the CD is its governor).
                 bool const freePosture = first.kind == ActKind::PREP && spec
-                    && std::max(spec->info->RecoveryTime, spec->info->CategoryRecoveryTime) <= 1500
+                    && (std::max(spec->info->RecoveryTime, spec->info->CategoryRecoveryTime) <= 1500
+                        || !bot->HasSpellCooldown(spec->spellId))
                     && !bot->IsInCombat() && isDoctrinePosture(spec);
                 if (!freePosture)
                     return false;
@@ -1512,7 +1539,8 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
         // are free to camp out of combat — DOCTRINE posture only (run
         // 15); in combat they take the served-cast rule below (run 14's
         // metronome rode this bypass too).
-        if (std::max(spec->info->RecoveryTime, spec->info->CategoryRecoveryTime) <= 1500
+        if ((std::max(spec->info->RecoveryTime, spec->info->CategoryRecoveryTime) <= 1500
+                || !bot->HasSpellCooldown(spec->spellId))
             && !bot->IsInCombat() && isDoctrinePosture(spec))
             return true;
         // B20: chains may interleave free presses — the served cast can

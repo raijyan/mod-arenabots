@@ -115,7 +115,7 @@ enum class EffectKind : uint8
 struct AbilitySpec
 {
     static constexpr uint8 MAX_KINDS = 3;
-    static constexpr uint8 MAX_ENABLES = 4;
+    static constexpr uint8 MAX_ENABLES = 6;   // R15 nit: Stealth serves five (CS/Garrote/Ambush/Sap/Premed)
 
     AbilityDecl const* decl = nullptr;
     uint32 spellId = 0;                 // best known rank
