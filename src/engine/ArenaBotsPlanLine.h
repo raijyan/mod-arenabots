@@ -142,7 +142,7 @@ constexpr float SURVIVAL_RELAXED_TTD_SEC = 30.0f;
 constexpr float ANTICIPATION_VALUE_SEC = 12.0f;
 constexpr float ANTICIPATION_HORIZON_SEC = 5.0f;
 
-// Finding B22 (run 11, Mike's pre-hot doctrine): safety empties a heal's
+// Finding B22 (run 11, pre-hot doctrine): safety empties a heal's
 // COSTS, never its value. Hinging anticipation purely on contact
 // imminence priced a 65% deficit at ZERO the moment her own scream
 // bought 8s of quiet — renew starved for the last 29s of the fight, in
@@ -150,7 +150,7 @@ constexpr float ANTICIPATION_HORIZON_SEC = 5.0f;
 // pushback and forfeited motion all gone). While a live enemy
 // guarantees contact resumes, a real deficit is a standing liability:
 // the imminence multiplier gets a floor. (Rare for a priest; a resto
-// druid not pre-hotting for future damage is a death sentence — Mike.)
+// druid not pre-hotting for future damage is a death sentence.)
 constexpr float ANTICIPATION_SAFE_FLOOR = 0.5f;
 
 // Finding B11: melee pushback on hard casts — each contact hit adds
@@ -160,7 +160,7 @@ constexpr float PUSHBACK_PER_HIT_SEC = 0.5f;
 constexpr uint32 PUSHBACK_MAX_HITS = 2;
 constexpr float PUSHBACK_CONTACT_YD = 3.0f;
 
-// Finding B13 (Mike): absorbed hits don't push back — while the shield
+// Finding B13: absorbed hits don't push back — while the shield
 // soaks the incoming, the plant is the tooltip cast. Pushback scales by
 // the UNCOVERED fraction of expected melee incoming during the plant;
 // the incoming estimate is per-hitter, as a fraction of her max HP per
@@ -198,6 +198,18 @@ constexpr float CC_IMMINENCE_FLOOR = 0.2f;
 // the answer is on cooldown the same CC prices at full LANDING value.
 constexpr float ANSWER_READY_SEC = 1.0f;    // answer counts as up if it comes online within this
 constexpr float FORCING_CC_FRAC = 0.35f;    // fraction of landed value a forced (baited) CC keeps
+
+// R18.1: team-enabling value of a HARD stun/root on the KILL target. A held
+// target = a free-damage window for the whole team (the contact clock goes
+// to ~100% for every ally in reach). Priced per contact dealer (self +
+// allies within reach of the held foe), per stun-second. THE primary tuning
+// knob — set so a 4s Cheap Shot with a 2-3 dealer cleave out-values a bleed
+// opener, i.e. the control rogue opens with control. Only HARD CC earns it:
+// a breakable CC (Blind/fear/sap) enables no free damage (hitting it breaks
+// it), which R14's mechanic set already distinguishes.
+constexpr float KILL_ENABLE_PER_DEALER_SEC = 2.0f;
+constexpr float CONTACT_MARGIN_YD = 1.0f;   // slack on an ally's reach to the held target
+constexpr float CC_ALLY_IDLE_SEC = 0.5f;    // an ally CC'd longer than this can't capitalize
 
 // resourceCost: spend x scarcity (hinged on the pool fraction left).
 constexpr float RESOURCE_SCARCITY_WEIGHT = 2.0f;

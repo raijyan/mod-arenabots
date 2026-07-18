@@ -291,7 +291,7 @@ void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* 
 
         // Aura gates (Weakened Soul on PW:Shield, standing Renew) ride the
         // snapshot's HARD clock — set at build from the live auras, run
-        // down by Advance. Run 7 (Mike's catch): as binary filters they
+        // down by Advance. Run 7: as binary filters they
         // erased the candidates entirely, so the planner sat on
         // [MOVE>MOVE] unable to say "renew unlocks in 2.6s". The soft
         // clock (cd/GCD) tolerates emission slack — the server queues a
@@ -302,7 +302,7 @@ void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* 
         float const readySec = snap.specReadySec[i];
         float const gateSec = snap.specGateSec[i];
         // Gate slack = one tick: the order arms slightly early and the
-        // executor's pump (Mike's queue) fires it the millisecond the
+        // executor's pump (the queue) fires it the millisecond the
         // aura actually drops — the oracle tolerates the early window.
         bool const now = readySec <= SLOT_SLACK_SEC && gateSec <= 0.06f;
         float const waitSec = std::max(readySec, gateSec);
@@ -506,7 +506,7 @@ void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* 
 // the action's term contributions. Returns the action's duration.
 float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdown& terms)
 {
-    // Mike (run-7 review): movement is the BACKGROUND, not a slot. In one
+    // Run-7 review: movement is the BACKGROUND, not a slot. In one
     // action frame the bot can be moving AND pressing instants/off-GCD
     // buttons; only a stationary hard cast pauses the mover. So every
     // line that stays free to move — MOVE itself, HOLDs, moving-usable
@@ -577,7 +577,7 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
 
     // Finding B11: melee pushback makes the REAL plant longer than the
     // tooltip — price the extended window, not the optimistic one.
-    // Finding B13 (Mike): absorbed hits don't push back — scale by the
+    // Finding B13: absorbed hits don't push back — scale by the
     // uncovered fraction of expected incoming while the shield holds.
     float pushSec = 0.0f;
     if (castSec > 0.1f)
@@ -638,7 +638,7 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
     // shield before the hit, keep the hot rolling — creditable value
     // only (overheal stays worthless), scaled by the stay-window clock.
     //
-    // Finding B18 (Mike: "it's not a heal"): the absorb is a POOL above
+    // Finding B18 ("it's not a heal"): the absorb is a POOL above
     // the bar, never hp. The old code wrote proj.absorb into selfHp — the
     // model believed the shield topped her up, priced it as a heal (fires
     // at missing hp instead of before damage), and then sat on renew
@@ -857,6 +857,45 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
             bool const forced = foe.answerReadySec <= ANSWER_READY_SEC && answerCovers;
             float const answerFactor = forced ? FORCING_CC_FRAC : 1.0f;
             terms.ccDenial += ccSec * ThreatImminence(foe) * answerFactor;
+
+            // R14: which mechanics break on damage (defined here so R18 can
+            // also ask "is this a HARD stun/root" — the same distinction).
+            constexpr uint64 BREAKABLE_MECHANICS = (1ULL << MECHANIC_FEAR)
+                | (1ULL << MECHANIC_KNOCKOUT) | (1ULL << MECHANIC_POLYMORPH)
+                | (1ULL << MECHANIC_SAPPED) | (1ULL << MECHANIC_DISORIENTED)
+                | (1ULL << MECHANIC_HORROR);
+            bool const hardCC = (spec.mechanicMask & BREAKABLE_MECHANICS) == 0;
+
+            // R18.1: team-enabling value. A HARD stun/root on the KILL target
+            // is worth the free-damage window it opens — the target held
+            // still means every ally in reach hits ~100% (the doctrine: a
+            // Cheap Shot -> Kidney of the kill target standing still dwarfs a
+            // DoT on a free-moving one). A BREAKABLE CC earns none of this:
+            // damaging it breaks it, so it enables no free damage. Priced by
+            // the contact dealers (self + allies in reach of the held foe)
+            // and discounted by the same answerFactor — they trinket out of
+            // the window. This is what makes the control rogue open with
+            // control instead of a bleed.
+            bool const isFocus = snap.focusFoeIdx >= 0
+                && foe.guid == snap.foes[snap.focusFoeIdx].guid;
+            if (hardCC && isFocus)
+            {
+                int contactDealers = 1;     // self: a melee stun lands us on the target
+                for (uint8 ai = 0; ai < snap.allyCount; ++ai)
+                {
+                    WorldSnapshot::Ally const& ally = snap.allies[ai];
+                    if (!ally.alive || ally.ccSec > CC_ALLY_IDLE_SEC)
+                        continue;
+                    float const dx = ally.x - foe.x;
+                    float const dy = ally.y - foe.y;
+                    float const reach = ally.reachYd + CONTACT_MARGIN_YD;
+                    if (dx * dx + dy * dy <= reach * reach)
+                        ++contactDealers;
+                }
+                terms.ccDenial += ccSec * KILL_ENABLE_PER_DEALER_SEC
+                    * float(contactDealers) * answerFactor;
+            }
+
             // H2: a shooter with sight inside his reach is dealing, so
             // stopping him counts — same rule the melee-contact check has.
             bool const dealing = foe.distToSelf <= MELEE_CONTACT_YD
@@ -864,14 +903,10 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
             if (foe.ccSec <= 0.05f && dealing && !forced)
                 stoppedDps += MELEE_HITTER_FRAC_PER_SEC * snap.selfMaxHp;
             foe.ccSec = std::max(foe.ccSec, ccSec);
-            // R14: a PLANNED breakable CC stamps the advanced snapshot
-            // too, or [Blind>Backstab] embargoes live CC but not its
-            // own line — the exact sin runs 21/22 logged.
-            constexpr uint64 BREAKABLE_MECHANICS = (1ULL << MECHANIC_FEAR)
-                | (1ULL << MECHANIC_KNOCKOUT) | (1ULL << MECHANIC_POLYMORPH)
-                | (1ULL << MECHANIC_SAPPED) | (1ULL << MECHANIC_DISORIENTED)
-                | (1ULL << MECHANIC_HORROR);
-            if (spec.mechanicMask & BREAKABLE_MECHANICS)
+            // R14: a PLANNED breakable CC stamps the advanced snapshot too,
+            // or [Blind>Backstab] embargoes live CC but not its own line —
+            // the exact sin runs 21/22 logged.
+            if (!hardCC)
                 foe.ccBreakable = true;
         };
         if (spec.selfAnchoredAoE)
@@ -943,7 +978,7 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
                 continue;
             // B23 (run 11, both unpriced eaten kicks): LoS is NOT a kick
             // shield — a melee kicker 6y off behind the pillar walks out
-            // and Pummels mid-plant (Benellis t=7077, Peflydis t=10140
+            // and Pummels mid-plant (two kickers at t=7077 and t=10140
             // both read losToSelf=false at cast start and landed anyway).
             // Build-time LoS says where he IS, not where he'll be during
             // the plant; the marched distance gate below already excludes
@@ -1147,8 +1182,8 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
     for (AuraEffect const* effect : bot->GetAuraEffectsByType(SPELL_AURA_SCHOOL_ABSORB))
         snap.selfAbsorb += float(std::max(0, effect->GetAmount()));
 
-    // Run 18: silence is a GATE CLOCK (B16), never a surprise — Priestie
-    // spent a second proposing shadow/holy casts under a Gag Order silence
+    // Run 18: silence is a GATE CLOCK (B16), never a surprise — a priest
+    // bot spent a second proposing shadow/holy casts under a Gag Order silence
     // (four SILENCED oracle-misses riding the backoff). Kick school-
     // lockouts already surface through the cooldown read below (core
     // ProhibitSpellSchool writes real spell cooldowns); only the silence
@@ -1164,7 +1199,7 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
     snap.repositionGainSec = state.budget.repositionGainSec;
 
     // Own clocks: cooldown + GCD in the soft clock; aura gates (standing
-    // Renew, Weakened Soul) in the HARD clock (B16/Mike: gates are clocks,
+    // Renew, Weakened Soul) in the HARD clock (B16: gates are clocks,
     // not filters — a gated cast is "castable in X seconds", plannable and
     // holdable-for, never invisible). Power gates live against the
     // snapshot pool, which is exactly what lets a slot-1 Bloodrage unlock
@@ -1233,6 +1268,10 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
         }
     }
 
+    // R18: the kill target — a hard stun on it earns the team-enabling
+    // value. Focus if set, else the nearest alive foe (FocusFoeIdx's rule).
+    snap.focusFoeIdx = FocusFoeIdx(snap, state.directive.focus);
+
     // W9/P2 — the ally lane: triage state for everyone on the team but
     // self. Empty in the solo drills; live in the pair drill and 2v2.
     for (UnitTrack const& mate : truth.Team(state.team))
@@ -1246,6 +1285,9 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
         ally.distToSelf = bot->GetExactDist2d(&mate.pos);
         ally.ccSec = float(mate.ccdRemainingMs) / 1000.0f;
         ally.losToSelf = truth.RayLoS(bot->GetPosition(), mate.pos);
+        ally.x = mate.pos.GetPositionX();       // R18: contact-window compute
+        ally.y = mate.pos.GetPositionY();
+        ally.reachYd = mate.reachYd;
         if (Player* matePlayer = ObjectAccessor::FindPlayer(mate.guid))
         {
             ally.hp = float(matePlayer->GetHealth());
@@ -1330,7 +1372,7 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
         || kickArmed != standing.lastKickArmed
         || (standing.neededWindowSec > 0.0f && state.budget.computedMs
             && state.budget.stayWindowSec < standing.neededWindowSec)
-        // B16/Mike: a button unlocking (cooldown end, Renew expiry,
+        // B16: a button unlocking (cooldown end, Renew expiry,
         // Weakened Soul off) is a decision point — run 7's renews came
         // back 500-900ms late because expiry wasn't an edge and the
         // planner drifted on MOVE pacing until something else woke it.

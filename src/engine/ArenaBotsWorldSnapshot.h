@@ -114,7 +114,7 @@ struct WorldSnapshot
 
     // Own book clocks, indexed like AbilityBook::Specs(). readySec is the
     // SOFT clock (cooldown/GCD — emission slack tolerated, the server
-    // queues); gateSec is the HARD clock (B16/Mike: aura gates as CLOCKS,
+    // queues); gateSec is the HARD clock (B16: aura gates as CLOCKS,
     // not filters — a standing Renew or Weakened Soul is a countdown to
     // castability, and the plan may hold/position for the unlock). A cast
     // fires the first tick its gate reads open — never speculatively.
@@ -123,6 +123,9 @@ struct WorldSnapshot
 
     Foe foes[MAX_UNITS];
     uint8 foeCount = 0;
+    // R18: the kill target's index into foes[] (the focus, or nearest alive).
+    // A hard stun on this foe earns the team-enabling value.
+    int8 focusFoeIdx = -1;
 
     // W9/P2 — the ALLY LANE. For the healer this is the class: shields
     // on the rogue, Pain Suppression on the dying mate, every partner
@@ -138,6 +141,12 @@ struct WorldSnapshot
         float netDps = 0.0f;        // net LOSS rate (their heals netted out)
         float distToSelf = 0.0f;
         float ccSec = 0.0f;
+        // R18: position + contact reach, so a stun on the kill target can
+        // price the team's free-damage window (which allies are in reach of
+        // the held target). Build-time; the ally lane runs its own brain.
+        float x = 0.0f;
+        float y = 0.0f;
+        float reachYd = 5.0f;
 
         [[nodiscard]] float TtdSec() const
         {
@@ -148,7 +157,7 @@ struct WorldSnapshot
     Ally allies[MAX_UNITS];
     uint8 allyCount = 0;
 
-    // B18: the absorb pool is health ABOVE the bar (Mike: shield ADDS
+    // B18: the absorb pool is health ABOVE the bar (shield ADDS
     // health above 100%) — it extends the death clock exactly like hp,
     // but it is never hp: heals still see the true deficit under it.
     [[nodiscard]] float SelfTtdSec() const
