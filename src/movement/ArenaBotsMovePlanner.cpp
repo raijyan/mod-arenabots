@@ -63,6 +63,19 @@ constexpr float KEEP_AWAY_LEG = 15.0f;
 constexpr float MELEE_HOLD_RANGE = 2.5f;
 constexpr float MELEE_RESUME_RANGE = 4.0f;
 
+// R19 — the stealth opener timer. A stealthed rogue with no energy to open
+// must NOT sit on the target: proximity detection and AoE (a priest's
+// Psychic Scream, ~8y) strip stealth and waste the whole opener. Hold at a
+// stand-off OUTSIDE that danger until energy is ~one approach away from an
+// opener, then close so we ARRIVE as it comes online ("back in just in
+// time"). The stand-off clears Psychic Scream + detection; the opener cost
+// is Cheap Shot's (the control opener we want to arrive able to cast);
+// energy regens ~10/s. Only bites while stealthed and unable to open.
+constexpr float STEALTH_STANDOFF_YD = 18.0f;
+constexpr float STEALTH_OPENER_ENERGY = 60.0f;
+constexpr float ENERGY_REGEN_PER_SEC = 10.0f;
+constexpr float STEALTH_APPROACH_MARGIN_SEC = 0.3f;
+
 // H2 — the range band. A ranged auto-fighter's loss condition is a RING,
 // not a hit: inside ~8y (spell min range + hitbox) every shot fails
 // TOO_CLOSE and the class is a melee bot holding a gun. The kill-chase
@@ -123,7 +136,7 @@ constexpr uint32 HUG_RING_SAMPLES = 24;
 // blackboard still receives the true endpoint.
 constexpr float ARC_CARROT_STEP_RAD = 0.6f;
 
-// THE CC CLOCK (Mike's design direction): a CC'd chaser is not harmless,
+// THE CC CLOCK: a CC'd chaser is not harmless,
 // it is harmless FOR ccdRemainingMs. Pursuit and cut times are release-
 // then-travel (remaining + path time from roughly where it stands), so a
 // long rotation started during a fear still answers for the units that
@@ -146,7 +159,7 @@ constexpr uint32 DENIAL_CC_IGNORE_MS = 1500;
 constexpr float CROWD_HORIZON_SEC = 5.0f;
 constexpr float CROWD_WEIGHT = 0.5f;
 
-// FINDING A13 — "3 is worse than 2: accept the 2 to prevent the 3" (Mike).
+// FINDING A13 — "3 is worse than 2: accept the 2 to prevent the 3".
 // Boxed on the ring (one glued, two wrapping in from opposite sides) she
 // PLANTED: every escape lane paid travel + exposure + the accepted
 // wrapper's crowding hinge, while the plant paid nothing until the box had
@@ -194,7 +207,7 @@ constexpr float ONWARD_WEIGHT = 1.0f;
 constexpr float SIGHT_WEIGHT = 0.3f;   // score-seconds per enemy-second of open sightline
 
 // FINDING A18 — the charge window enters her world model (log evidence:
-// every post-scream split died to a landed closer, Peflydis 26y→3y in
+// every post-scream split died to a landed closer, an enemy 26y→3y in
 // 0.7s while her arithmetic priced him ~3s away). A closer-ready enemy
 // within reach of a point WITH Line of Sight to it is FLIGHT time away,
 // not run time: destinations inside someone's window eat a collapsed
@@ -235,7 +248,7 @@ constexpr float INCUMBENT_RADIUS = 2.0f;
 // standing here NOW does not commit her to standing here AT RELEASE. A
 // CC'd enemy's crowd clock is max(travel-only, clock − reposition lead):
 // zero through the early fear, full force when the remaining clock is
-// about what a half-ring rotation costs — Mike's original deadline spec,
+// about what a half-ring rotation costs — the original deadline spec,
 // "where do I need to be BEFORE it ends", with the BEFORE finally priced.
 constexpr float REPOSITION_LEAD_SEC = 2.0f;
 
@@ -245,7 +258,7 @@ constexpr float REPOSITION_LEAD_SEC = 2.0f;
 // perpetually deferred at walking cost" (a ring rotation's min equals its
 // travel by construction: he wraps as she wraps). The walker who just
 // strolled into melee while she stood at a re-planned merry-go-round she
-// was refusing to ride (fight-3-1784307913, t=2040-2120: Benellis walks
+// was refusing to ride (fight-3-1784307913, t=2040-2120: an enemy walks
 // 9y→0y, she plants 7 seconds, pair parked 30y away) lost to incumbency's
 // +0.3. Being about to be hit is bad BEYOND its seconds: the nearest
 // threat's time now pays a hinge below this horizon, which restores the
@@ -270,8 +283,8 @@ constexpr float CONTACT_WEIGHT = 1.0f;
 // FINDING A20 — two halves of one concept, "eat one, not two"
 // (fight-4-1784306276, t=2140-2245): (a) onward mobility ignored the
 // closers, so while A18's transit pricing fenced her escape arc off
-// (Peflydis's window to the west), onward still promised "you can leave
-// later" — she held a hidden spot on denial + hysteresis while Indifosh
+// (a closer's window to the west), onward still promised "you can leave
+// later" — she held a hidden spot on denial + hysteresis while an enemy
 // wrapped 100° to glue range, and when later came every exit cost the
 // same charge anyway. Onward now uses the same closer-cut rule as
 // transit: a position whose exits are all windowed reads as a coffin
@@ -397,6 +410,45 @@ MoveOrder MovePlanner::PlanChase(Player* bot, BotState const& state, Perception 
 
     float const dist = bot->GetExactDist2d(&target->pos);
     bool const wasHolding = _meleeHold.contains(bot->GetGUID());
+
+    // R19: stealthed with no energy to open — hold at the stand-off and time
+    // the approach to energy, rather than sitting on the target to be AoE'd
+    // out of stealth. Once energy is within one approach of an opener this
+    // falls through to the normal chase so we arrive as it comes online.
+    if (bot->HasStealthAura())
+    {
+        float const energy = float(bot->GetPower(POWER_ENERGY));
+        if (energy < STEALTH_OPENER_ENERGY)
+        {
+            float const secToOpener = (STEALTH_OPENER_ENERGY - energy) / ENERGY_REGEN_PER_SEC;
+            float const botSpeed = std::max(bot->GetSpeed(MOVE_RUN), 0.1f);
+            float const closeSec = std::max(0.0f, dist - MELEE_HOLD_RANGE) / botSpeed;
+            if (secToOpener > closeSec + STEALTH_APPROACH_MARGIN_SEC)
+            {
+                // Too early: hold OUT at the stand-off (back off if closer).
+                float dx = bot->GetPositionX() - target->pos.GetPositionX();
+                float dy = bot->GetPositionY() - target->pos.GetPositionY();
+                float const len = std::sqrt(dx * dx + dy * dy);
+                if (len < 0.01f)
+                {
+                    dx = 1.0f;
+                    dy = 0.0f;
+                }
+                else
+                {
+                    dx /= len;
+                    dy /= len;
+                }
+                order.dest.Relocate(target->pos.GetPositionX() + dx * STEALTH_STANDOFF_YD,
+                                    target->pos.GetPositionY() + dy * STEALTH_STANDOFF_YD,
+                                    target->pos.GetPositionZ());
+                _meleeHold.erase(bot->GetGUID());
+                return order;
+            }
+            // else: time to close so we arrive as the opener comes online —
+            // fall through to the melee approach below.
+        }
+    }
 
     // H2/M1: a band-holder's kill-chase holds the BAND, not reach — the
     // melee planner drove the hunter into its own 0-8y dead ring, and a
