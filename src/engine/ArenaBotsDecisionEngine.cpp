@@ -174,7 +174,8 @@ struct Cand
     AbilitySpec const* spec = nullptr;
     uint32 specIdx = 0;
     ObjectGuid target;
-    int8 foeIdx = -1;           // >= 0: snapshot foe; -1: self
+    int8 foeIdx = -1;           // >= 0: snapshot foe; -1: self/ally
+    int8 allyIdx = -1;          // W9/P2: >= 0: snapshot ally target
     float waitSec = 0.0f;       // HOLD
     uint32 holdTag = HOLD_NONE;
 };
@@ -314,6 +315,14 @@ void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* 
             if (spec.HasKind(EffectKind::Interrupt) && !foe.CastingNow())
                 continue;
 
+            // Run 15 (101 Overpower refusals riding the backoff): the
+            // combo requirement is perfect-info readable — a dodge
+            // grants combo points on the victim; TfB-class procs lift
+            // it through the same IGNORE_AURASTATE path the core uses.
+            if (spec.needsComboPoints && bot->GetComboPoints(foe.guid) == 0
+                && !HasIgnoreAuraState(bot, spec.info, -1))
+                continue;
+
             // Run 14 (Shackle Undead refused x10 by the oracle): DBC
             // target-creature-type restrictions vs the arena's foes,
             // who are players — humanoid — until pet lanes exist. The
@@ -363,7 +372,41 @@ void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* 
             cand.target = bot->GetGUID();
         }
         else
+        {
             cand.target = bot->GetGUID();
+
+            // W9/P2 — the ally lane: explicit-target heals/absorbs also
+            // enumerate against each reachable teammate (for the healer
+            // this is the class; empty in solo drills). Triage keeps the
+            // fan-out honest: dead, no-LoS, out-of-range or full-health
+            // mates aren't candidates. The ally-side aura gate (their
+            // Weakened Soul, a standing Renew) is read LIVE, open-now
+            // only — v1 has no hold-for-ally-gate lines and slot-2 reads
+            // tolerate the un-advanced gate (self keeps the full clock
+            // machinery; per-target gate clocks are booked).
+            if (!spec.hostile && spec.info->NeedsExplicitUnitTarget()
+                && (spec.HasKind(EffectKind::Heal) || spec.HasKind(EffectKind::Absorb))
+                && readySec <= SLOT_SLACK_SEC)
+                for (uint8 a = 0; a < snap.allyCount; ++a)
+                {
+                    WorldSnapshot::Ally const& mate = snap.allies[a];
+                    if (!mate.alive || !mate.losToSelf)
+                        continue;
+                    if (spec.maxRangeYd > 0.0f && mate.distToSelf > spec.maxRangeYd + SNAP_REACH_YD)
+                        continue;
+                    bool const wounded = mate.hp < mate.maxHp * 0.98f || mate.netDps > 1.0f;
+                    if (!wounded && !spec.HasKind(EffectKind::Absorb))
+                        continue;
+                    Unit* mateUnit = ObjectAccessor::FindPlayer(mate.guid);
+                    if (!mateUnit || AuraGateRemainingSec(spec, bot, mateUnit) > 0.06f)
+                        continue;
+                    Cand allyCand = cand;
+                    allyCand.kind = ActKind::CAST;
+                    allyCand.target = mate.guid;
+                    allyCand.allyIdx = int8(a);
+                    out.push_back(allyCand);
+                }
+        }
 
         if (now)
         {
@@ -494,7 +537,9 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
     // hostile AoE projects against its FIRST in-radius victim — projected
     // vs self, every hostile lane was skipped and the scream scored
     // cc:+0.0 (it fired on kit-prior luck, not fear value).
-    Unit* targetUnit = cand.foeIdx >= 0 ? ObjectAccessor::FindPlayer(cand.target) : bot;
+    Unit* targetUnit = cand.foeIdx >= 0 || cand.allyIdx >= 0
+        ? ObjectAccessor::FindPlayer(cand.target)
+        : bot;
     if (spec.selfAnchoredAoE)
         for (uint8 i = 0; i < snap.foeCount; ++i)
         {
@@ -531,8 +576,41 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
     // absorbGain is the DELTA over the standing pool: refreshing an
     // unconsumed shield is worth only what it adds.
     float const healOnly = (proj.healLo + proj.healHi) * 0.5f;
+
+    // W9/P2 — ally-target survival: the same urgency/anticipation
+    // machinery pointed at the mate's bar. Written into the SURVIVAL
+    // term (it is team survival — the directive dial stays meaningful).
+    // v1 simplifications, documented: no per-ally absorb pool (a shield
+    // credits flat), ally imminence = the B22 safe floor while foes
+    // live (their contact clock is not modeled here yet).
+    if (cand.allyIdx >= 0 && cand.allyIdx < int8(snap.allyCount)
+        && (healOnly > 0.0f || proj.absorb > 0.0f))
+    {
+        WorldSnapshot::Ally& mate = snap.allies[cand.allyIdx];
+        float const missing = std::max(0.0f, mate.maxHp - mate.hp);
+        float const creditable = std::min(healOnly, missing) + float(proj.absorb);
+        if (mate.netDps > 1.0f)
+        {
+            float const ttdBefore = mate.TtdSec();
+            mate.hp = std::min(mate.maxHp, mate.hp + healOnly);
+            float const ttdAfter = (mate.hp + float(proj.absorb)) / std::max(mate.netDps, 1.0f);
+            float const gained = std::min(ttdAfter - ttdBefore, 20.0f);
+            terms.selfSurvival += SurvivalUrgency(ttdBefore) * std::max(0.0f, gained);
+        }
+        else if (creditable > 0.0f)
+        {
+            bool anyFoeAlive = false;
+            for (uint8 i = 0; i < snap.foeCount; ++i)
+                anyFoeAlive |= snap.foes[i].alive;
+            if (anyFoeAlive)
+                terms.selfSurvival += creditable / std::max(mate.maxHp, 1.0f)
+                    * ANTICIPATION_VALUE_SEC * ANTICIPATION_SAFE_FLOOR;
+            mate.hp = std::min(mate.maxHp, mate.hp + healOnly);
+        }
+    }
+
     float const absorbGain = std::max(0.0f, float(proj.absorb) - snap.selfAbsorb);
-    if ((healOnly > 0.0f || absorbGain > 0.0f) && cand.foeIdx < 0)
+    if ((healOnly > 0.0f || absorbGain > 0.0f) && cand.foeIdx < 0 && cand.allyIdx < 0)
     {
         float const missing = std::max(0.0f, snap.selfMaxHp - snap.selfHp);
         float const creditable = std::min(healOnly, missing) + absorbGain;
@@ -747,8 +825,12 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
     {
         snap.specReadySec[cand.specIdx] = std::max(snap.specReadySec[cand.specIdx], float(cdMs) / 1000.0f);
         // Absorb spells are exempt: their refresh is legal while standing
-        // and worth exactly the absorbGain delta (B18).
-        if (!spec.hostile && spec.info->GetMaxDuration() > 0 && !spec.HasKind(EffectKind::Absorb))
+        // and worth exactly the absorbGain delta (B18). Ally-target casts
+        // are exempt too — the gate array models the SELF-target aura
+        // (renew on the mate must not block renew on self; the mate-side
+        // gate is the live read at enumeration).
+        if (!spec.hostile && spec.info->GetMaxDuration() > 0 && !spec.HasKind(EffectKind::Absorb)
+            && cand.allyIdx < 0)
             snap.specGateSec[cand.specIdx] = std::max(snap.specGateSec[cand.specIdx],
                 float(spec.info->GetMaxDuration()) / 1000.0f);
         // W10-lite: a pressed swing-rider occupies the melee slot until
@@ -897,6 +979,31 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
         {
             foe.hp = enemy.healthPct * 20000.0f;
             foe.maxHp = 20000.0f;
+        }
+    }
+
+    // W9/P2 — the ally lane: triage state for everyone on the team but
+    // self. Empty in the solo drills; live in the pair drill and 2v2.
+    for (UnitTrack const& mate : truth.Team(state.team))
+    {
+        if (mate.guid == bot->GetGUID() || snap.allyCount >= WorldSnapshot::MAX_UNITS)
+            continue;
+        WorldSnapshot::Ally& ally = snap.allies[snap.allyCount++];
+        ally.guid = mate.guid;
+        ally.alive = mate.alive;
+        ally.netDps = mate.dps;
+        ally.distToSelf = bot->GetExactDist2d(&mate.pos);
+        ally.ccSec = float(mate.ccdRemainingMs) / 1000.0f;
+        ally.losToSelf = truth.RayLoS(bot->GetPosition(), mate.pos);
+        if (Player* matePlayer = ObjectAccessor::FindPlayer(mate.guid))
+        {
+            ally.hp = float(matePlayer->GetHealth());
+            ally.maxHp = float(matePlayer->GetMaxHealth());
+        }
+        else
+        {
+            ally.hp = mate.healthPct * 20000.0f;
+            ally.maxHp = 20000.0f;
         }
     }
 
@@ -1223,6 +1330,20 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
     // carry real term value or the GCD stays empty. Ten full-health hard
     // casts at the gates rode +0.02 of prior over MOVE's 0.00, planting
     // her mid-sprint ("what's she doing?" — this).
+    // Run 15: OOC camping means STAYING in the doctrine posture, not
+    // flipping — 33 pre-combat stance swaps rode the out-of-combat
+    // carve-out at the gates. Only the kit's FIRST posture (decl order =
+    // doctrine: Battle for the warrior) may emit as a bare camp.
+    auto isDoctrinePosture = [&](AbilitySpec const* spec)
+    {
+        if (!spec || !spec->HasKind(EffectKind::Posture))
+            return false;
+        for (AbilitySpec const& s : book->Specs())
+            if (s.HasKind(EffectKind::Posture))
+                return &s == spec;
+        return false;
+    };
+
     auto emittable = [&](Node const& node)
     {
         PlanLine const& line = node.line;
@@ -1256,7 +1377,7 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
                 AbilitySpec const* spec = SpecByResolved(*book, first.spellId);
                 bool const freePosture = first.kind == ActKind::PREP && spec
                     && std::max(spec->info->RecoveryTime, spec->info->CategoryRecoveryTime) <= 1500
-                    && !bot->IsInCombat();
+                    && !bot->IsInCombat() && isDoctrinePosture(spec);
                 if (!freePosture)
                     return false;
             }
@@ -1267,10 +1388,11 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
         if (!spec)
             return false;
         // GCD-scale "cooldowns" (stances carry a 1s category recovery)
-        // are free to camp out of combat; in combat they take the served-
-        // cast rule below (run 14's metronome rode this bypass too).
+        // are free to camp out of combat — DOCTRINE posture only (run
+        // 15); in combat they take the served-cast rule below (run 14's
+        // metronome rode this bypass too).
         if (std::max(spec->info->RecoveryTime, spec->info->CategoryRecoveryTime) <= 1500
-            && !bot->IsInCombat())
+            && !bot->IsInCombat() && isDoctrinePosture(spec))
             return true;
         // B20: chains may interleave free presses — the served cast can
         // sit anywhere later in the line, not only at slot 2.

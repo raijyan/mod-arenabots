@@ -188,6 +188,7 @@ void AbilityBook::Build(Player* owner, std::span<AbilityDecl const> decls)
         spec.onNextSwing = info->HasAttribute(SPELL_ATTR0_ON_NEXT_SWING)
             || info->HasAttribute(SPELL_ATTR0_ON_NEXT_SWING_NO_DAMAGE);
         spec.targetCreatureTypeMask = info->TargetCreatureType;
+        spec.needsComboPoints = info->NeedsComboPoints();
         spec.usableMoving = (spec.baseCastMs == 0 && !info->IsChanneled())
             || !(info->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT);
 

@@ -157,6 +157,10 @@ struct AbilitySpec
     // W10-lite (run 14): on-next-swing rider (Heroic Strike) — pressing
     // arms the NEXT swing; re-pressing before it lands is worth zero.
     bool onNextSwing = false;
+    // Run 15 (101 Overpower refusals riding the backoff): the combo-
+    // point requirement — perfect-info readable (dodge grants points on
+    // the victim), lifted by TfB-class IGNORE_AURASTATE procs.
+    bool needsComboPoints = false;
     // Run 14 (Shackle Undead x10 vs warriors): the DBC target-creature-
     // type restriction. Arena foes are players (humanoid) until pet
     // lanes exist.

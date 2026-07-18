@@ -94,6 +94,30 @@ struct WorldSnapshot
     Foe foes[MAX_UNITS];
     uint8 foeCount = 0;
 
+    // W9/P2 — the ALLY LANE. For the healer this is the class: shields
+    // on the rogue, Pain Suppression on the dying mate, every partner
+    // heal. Triage state only (ttd, deficit, reachability) — allies run
+    // their own brains; this model answers "who needs my globals".
+    struct Ally
+    {
+        ObjectGuid guid;
+        bool alive = false;
+        bool losToSelf = false;     // build-time ray
+        float hp = 0.0f;
+        float maxHp = 1.0f;
+        float netDps = 0.0f;        // net LOSS rate (their heals netted out)
+        float distToSelf = 0.0f;
+        float ccSec = 0.0f;
+
+        [[nodiscard]] float TtdSec() const
+        {
+            return netDps > 1.0f ? hp / netDps : BIG_TTD_SEC;
+        }
+    };
+
+    Ally allies[MAX_UNITS];
+    uint8 allyCount = 0;
+
     // B18: the absorb pool is health ABOVE the bar (Mike: shield ADDS
     // health above 100%) — it extends the death clock exactly like hp,
     // but it is never hp: heals still see the true deficit under it.
@@ -150,6 +174,18 @@ struct WorldSnapshot
                 foe.marchedSec += lead;
                 foe.distToSelf = std::max(0.0f, foe.distToSelf - foe.runSpeed * lead);
             }
+        }
+
+        // Allies bleed and their CC runs down; they steer themselves, so
+        // no march model — distToSelf stays the build-time read.
+        for (uint8 i = 0; i < allyCount; ++i)
+        {
+            Ally& ally = allies[i];
+            if (!ally.alive)
+                continue;
+            ally.ccSec = std::max(0.0f, ally.ccSec - dt);
+            if (ally.netDps > 0.0f)
+                ally.hp = std::max(0.0f, ally.hp - ally.netDps * dt);
         }
     }
 };
