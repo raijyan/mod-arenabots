@@ -11,6 +11,7 @@
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "SpellAuraDefines.h"
+#include "SpellAuraEffects.h"
 #include "SpellAuras.h"
 #include "SpellDefines.h"
 #include "SpellInfo.h"
@@ -183,6 +184,7 @@ void AbilityBook::Build(Player* owner, std::span<AbilityDecl const> decls)
         spec.baseCastMs = info->CalcCastTime();
         spec.gcdMs = info->StartRecoveryTime;
         spec.requiresOutOfCombat = info->HasAttribute(SPELL_ATTR0_NOT_IN_COMBAT_ONLY_PEACEFUL);
+        spec.targetAuraState = uint8(info->TargetAuraState);
         spec.usableMoving = (spec.baseCastMs == 0 && !info->IsChanneled())
             || !(info->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT);
 
@@ -248,6 +250,21 @@ void InvalidateBook(ObjectGuid owner)
     Books().erase(owner);
 }
 
+// W3/W4: the core's IGNORE_AURASTATE lifts, mirrored. Two consumers in
+// Spell.cpp share the aura type: HasAuraState's caster-side lift (ANY
+// affecting aura opens a target-aura-state gate — Sudden Death, Taste
+// for Blood), and CheckCast's reqCombat path (miscValue 1 lifts the
+// out-of-combat requirement — Juggernaut's in-combat Charge, W4).
+// miscValue < 0 = any.
+bool HasIgnoreAuraState(Player* self, SpellInfo const* info, int32 miscValue)
+{
+    for (AuraEffect const* aurEff : self->GetAuraEffectsByType(SPELL_AURA_ABILITY_IGNORE_AURASTATE))
+        if (aurEff->IsAffectedOnSpell(info)
+            && (miscValue < 0 || aurEff->GetMiscValue() == miscValue))
+            return true;
+    return false;
+}
+
 char const* CheckT1(AbilitySpec const& spec, Player* self)
 {
     if (!self->IsAlive())
@@ -263,7 +280,10 @@ char const* CheckT1(AbilitySpec const& spec, Player* self)
     if (self->HasUnitState(UNIT_STATE_CONFUSED) && !spec.allowWhileConfused)
         return "cc";
 
-    if (spec.requiresOutOfCombat && self->IsInCombat())
+    // W4: Juggernaut (IGNORE_AURASTATE misc 1) makes Charge an in-combat
+    // closer — the model must say yes exactly where the core does.
+    if (spec.requiresOutOfCombat && self->IsInCombat()
+        && !HasIgnoreAuraState(self, spec.info, 1))
         return "in-combat";
 
     if (self->HasSpellCooldown(spec.spellId))

@@ -143,6 +143,12 @@ struct AbilitySpec
     bool allowWhileConfused = false;
     bool usableMoving = false;
     bool requiresOutOfCombat = false;
+    // W3-slice: the target-side aura-state requirement (Execute's
+    // HEALTHLESS_20). HEALTHLESS states are snapshot-readable from the
+    // foe's bar; a standing IGNORE_AURASTATE proc (Sudden Death, Taste
+    // for Blood) lifts the gate — HasIgnoreAuraState mirrors the core's
+    // own HasAuraState lift.
+    uint8 targetAuraState = 0;          // AuraStateType, 0 = none
     uint32 baseCastMs = 0;              // unhastened; QueryClocks recomputes live
     uint32 gcdMs = 0;                   // StartRecoveryTime
     uint32 grantsStanceMask = 0;        // posture: stance bits this cast turns on

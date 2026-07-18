@@ -64,6 +64,11 @@ void InvalidateBook(ObjectGuid owner);
 char const* CheckT1(AbilitySpec const& spec, Player* self);
 char const* CheckT2(AbilitySpec const& spec, Player* self, Unit* target, Perception const& truth);
 
+// W3/W4: the core's IGNORE_AURASTATE lifts, mirrored (Sudden Death opens
+// Execute's HEALTHLESS_20 gate; Juggernaut's miscValue-1 lifts Charge's
+// out-of-combat requirement). miscValue < 0 matches any.
+bool HasIgnoreAuraState(Player* self, SpellInfo const* info, int32 miscValue);
+
 // The DBC aura gates (CasterAuraSpell / ExcludeTargetAuraSpell family —
 // Weakened Soul blocking PW:Shield is derived DATA, not a hand rule).
 // target may be nullptr; self-casts pass self as target.

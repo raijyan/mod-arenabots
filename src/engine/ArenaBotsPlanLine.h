@@ -209,8 +209,15 @@ constexpr float ABORT_FRICTION_SEC = 0.75f;
 
 // Beam shape: exhaustive at depth 1, expand top B, keep best successor
 // per parent, hard projection cap per search.
+//
+// W1 companion: raising MAX_SPECS to 32 without raising this budget
+// would silently exhaust it inside the exhaustive depth-1 pass (32+
+// cands) and the beam degrades to depth-1-only — un-fixing B2/B10/B16
+// at a stroke. 160 covers depth 1 (~35) + 4 beam nodes x ~30 follow-up
+// cands; measured cost was 30-130us/search at 15 projections, so the
+// worst case stays well under a millisecond at the 50ms tick.
 constexpr uint8 BEAM_WIDTH = 4;
-constexpr uint8 MAX_PROJECTIONS = 40;
+constexpr uint8 MAX_PROJECTIONS = 160;
 
 // Kit-order tie-break prior: earlier entries in the class priority table
 // win exact ties (the migrated list's residual authority).

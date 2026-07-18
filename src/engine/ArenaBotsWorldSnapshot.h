@@ -32,7 +32,11 @@ namespace Arenabots
 struct WorldSnapshot
 {
     static constexpr uint8 MAX_UNITS = 7;
-    static constexpr uint8 MAX_SPECS = 12;
+    // W1 (class pass): 12 hid decls 13+ from the search entirely — the
+    // full class kits are 31-32 decls (warrior's Berserker Rage,
+    // Bladestorm and the whole defensive kit sat below the fold). Two
+    // float clocks per spec; the real budget guard is MAX_PROJECTIONS.
+    static constexpr uint8 MAX_SPECS = 32;
     static constexpr float MARCH_LEAD_CAP_SEC = 1.0f;
     static constexpr float BIG_TTD_SEC = 600.0f;
 
@@ -44,6 +48,7 @@ struct WorldSnapshot
         float x = 0.0f;
         float y = 0.0f;
         float hp = 0.0f;
+        float maxHp = 1.0f;         // W3-slice: HEALTHLESS gates read the projected bar
         float netDps = 0.0f;        // net LOSS rate (heals netted out)
         float runSpeed = 7.0f;
         float distToSelf = 0.0f;

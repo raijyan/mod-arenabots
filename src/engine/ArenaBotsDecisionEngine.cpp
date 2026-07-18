@@ -50,6 +50,10 @@ constexpr float SLOT_SLACK_SEC = 0.25f;
 constexpr uint32 DECIDE_EDGE_MS = 200;
 constexpr float HP_SHOCK_FRAC = 0.15f;
 constexpr uint32 STANDING_MAX_AGE_MS = 2000;
+// A spell the oracle refused at emission is greyed this long — short
+// enough that a real unlock isn't missed, long enough that the next
+// searches pick the next-best line instead of re-emitting the refusal.
+constexpr uint32 ORACLE_REFUSAL_BACKOFF_MS = 1000;
 
 // 3.3.5 school-lockout kicks; per-spell refinement on demand.
 constexpr float KICK_LOCKOUT_SEC = 4.0f;
@@ -245,7 +249,10 @@ void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* 
         // literally nothing — observed live, finding B2).
         if (spec.grantsStanceMask && (spec.grantsStanceMask & snap.selfStanceMask))
             continue;
-        if (spec.requiresOutOfCombat && bot->IsInCombat())
+        // W4: Juggernaut's IGNORE_AURASTATE misc-1 makes Charge a legal
+        // in-combat closer — the §9 doctrine the derived attr alone hid.
+        if (spec.requiresOutOfCombat && bot->IsInCombat()
+            && !HasIgnoreAuraState(bot, spec.info, 1))
             continue;
         if (spec.powerCost && spec.powerType == Powers(bot->getPowerType())
             && int32(spec.powerCost) > snap.selfPower)
@@ -293,6 +300,25 @@ void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* 
             // completion correctly finds no cast to kick.
             if (spec.HasKind(EffectKind::Interrupt) && !foe.CastingNow())
                 continue;
+
+            // W3-slice: HEALTHLESS target-aura-states read straight off
+            // the snapshot bar (Execute under 20%), lifted while a
+            // standing IGNORE_AURASTATE proc affects the spell (Sudden
+            // Death — the core's own HasAuraState lift, mirrored). The
+            // bar is the ADVANCED one, so a slot-2 Execute behind a big
+            // slot-1 hit prices correctly. Non-health aura states stay
+            // the oracle's job at emission, caught by the refusal
+            // backoff instead of starving the slot.
+            if (spec.targetAuraState == AURA_STATE_HEALTHLESS_20_PERCENT
+                || spec.targetAuraState == AURA_STATE_HEALTHLESS_35_PERCENT)
+            {
+                float const gateFrac = spec.targetAuraState == AURA_STATE_HEALTHLESS_20_PERCENT
+                    ? 0.20f
+                    : 0.35f;
+                if (foe.hp > gateFrac * foe.maxHp
+                    && !HasIgnoreAuraState(bot, spec.info, -1))
+                    continue;
+            }
 
             cand.target = foe.guid;
             cand.foeIdx = foeIdx;
@@ -826,9 +852,15 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
         foe.castRemainSec = float(enemy.castRemainMs) / 1000.0f;
         foe.losToSelf = truth.RayLoS(bot->GetPosition(), enemy.pos);
         if (Player* foePlayer = ObjectAccessor::FindPlayer(enemy.guid))
+        {
             foe.hp = float(foePlayer->GetHealth());
+            foe.maxHp = float(foePlayer->GetMaxHealth());
+        }
         else
+        {
             foe.hp = enemy.healthPct * 20000.0f;
+            foe.maxHp = 20000.0f;
+        }
     }
 
     return snap;
@@ -976,6 +1008,16 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
     std::vector<Cand> cands;
     cands.reserve(16);
     EnumerateCands(root, *book, bot, state, true, cands);
+
+    // Oracle-refusal backoff: a button the server just refused is greyed
+    // — the search must not re-pick it while the model gap that caused
+    // the refusal still stands (the ORACLE-MISS line is the bug report;
+    // the backoff is what keeps the report from starving the slot).
+    if (standing.refusedSpellId && nowMs < standing.refusedUntilMs)
+        std::erase_if(cands, [&](Cand const& c)
+        {
+            return c.spec && c.spec->spellId == standing.refusedSpellId;
+        });
 
     uint32 projections = 0;
     float bestMoving = 0.0f;    // best line free to move NOW (bid baseline)
@@ -1360,11 +1402,16 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
         Unit* oracleTarget = out.target == bot->GetGUID() ? bot
             : ObjectAccessor::GetUnit(*bot, out.target);
         SpellCastResult const oracle = OracleCheckCast(bot, out.spellId, oracleTarget);
-        // TARGET_AURASTATE joins NOT_READY as an expected early answer:
-        // gate-slack orders arm up to one tick before the blocking aura
-        // (Weakened Soul) drops, and the pump lands them at its exact end.
-        if (oracle != SPELL_CAST_OK && oracle != SPELL_FAILED_NOT_READY
-            && oracle != SPELL_FAILED_TARGET_AURASTATE)
+        // TARGET_AURASTATE joins NOT_READY as an expected early answer —
+        // but ONLY for non-hostile specs (W3): the friendly case is the
+        // Weakened-Soul gate slack (order arms one tick early, the pump
+        // lands it at the aura's exact end). A HOSTILE aura-state refusal
+        // (Execute above 20% through a gate the model missed) tolerated
+        // here would hand the pump a cast that never lands.
+        AbilitySpec const* emittedSpec = SpecByResolved(*book, out.spellId);
+        bool const gateSlack = oracle == SPELL_FAILED_TARGET_AURASTATE
+            && emittedSpec && !emittedSpec->hostile;
+        if (oracle != SPELL_CAST_OK && oracle != SPELL_FAILED_NOT_READY && !gateSlack)
         {
             std::string const miss = Acore::StringFormat("bot={} spell={} result={}",
                 bot->GetName(), out.spellId, uint32(oracle));
@@ -1374,6 +1421,14 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
                 LOG_INFO("arenabots", "ORACLE-MISS {}", miss);
                 log.Event("ORACLE-MISS", miss);
             }
+            // Refusal backoff: every ORACLE-MISS is a model bug report,
+            // and with the class kits landing new gate families the
+            // failure mode must be "button greys for a second", never
+            // "the argmax re-picks the refused button forever and the
+            // slot starves". The next search (50ms away — the cleared
+            // order leaves the GCD edge open) picks the next-best line.
+            standing.refusedSpellId = out.spellId;
+            standing.refusedUntilMs = nowMs + ORACLE_REFUSAL_BACKOFF_MS;
             out = CastOrder();
             out.abortCurrent = abortNow;
             state.castBid = CastBid();

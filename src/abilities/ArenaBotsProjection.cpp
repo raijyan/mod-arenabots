@@ -20,6 +20,7 @@
 #include "SpellAuraDefines.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Util.h"
 
 #include <algorithm>
 
@@ -53,6 +54,15 @@ Projection Project(AbilitySpec const& spec, Player* self, Unit* target)
         return proj;
     }
 
+    // W2 accumulator: weapon-damage effects combine across the effect list
+    // exactly like core EffectWeaponDmg (one fixed bonus, one percent mod,
+    // computed once at the last weapon effect) — accumulate here, price
+    // after the loop.
+    float weaponPctMod = 100.0f;
+    int32 weaponFixed = 0;
+    bool weaponNormalized = false;
+    bool hasWeaponEffect = false;
+
     for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
     {
         SpellEffectInfo const& effect = spec.info->Effects[i];
@@ -84,6 +94,22 @@ Projection Project(AbilitySpec const& spec, Player* self, Unit* target)
             case SPELL_EFFECT_HEAL_PCT:
                 proj.healLo += float(target->GetMaxHealth()) * float(effect.CalcValue(self)) / 100.0f;
                 proj.healHi = std::max(proj.healHi, proj.healLo);
+                break;
+            // W2 (warrior pass): the yellow-damage engine — mirrored from
+            // core Spell::EffectWeaponDmg's accumulate-then-compute shape.
+            case SPELL_EFFECT_WEAPON_DAMAGE:
+            case SPELL_EFFECT_WEAPON_DAMAGE_NOSCHOOL:
+                weaponFixed += effect.CalcValue(self, nullptr, target);
+                hasWeaponEffect = true;
+                break;
+            case SPELL_EFFECT_NORMALIZED_WEAPON_DMG:
+                weaponFixed += effect.CalcValue(self, nullptr, target);
+                weaponNormalized = true;
+                hasWeaponEffect = true;
+                break;
+            case SPELL_EFFECT_WEAPON_PERCENT_DAMAGE:
+                ApplyPct(weaponPctMod, effect.CalcValue(self, nullptr, target));
+                hasWeaponEffect = true;
                 break;
             case SPELL_EFFECT_CHARGE:
             case SPELL_EFFECT_CHARGE_DEST:
@@ -129,6 +155,60 @@ Projection Project(AbilitySpec const& spec, Player* self, Unit* target)
             default:
                 break;
         }
+    }
+
+    // W2: price the accumulated weapon damage through the REAL melee
+    // pipelines — CalculateMinMaxDamage gives the exact lo/hi band the
+    // core's CalculateDamage rolls from (no die jitter), then fixed bonus
+    // × weapon TOTAL_PCT, percent mod, MeleeDamageBonusDone/Taken, armor.
+    // Family-specific extras (Devastate's sunder bonus, glyphs) are
+    // accepted drift inside the band — revisit on MODEL-DIVERGE evidence.
+    if (hasWeaponEffect && target != self)
+    {
+        bool const physical = (spec.school & SPELL_SCHOOL_MASK_NORMAL) != 0;
+        if (physical && weaponFixed)
+            weaponFixed = int32(float(weaponFixed)
+                * self->GetPctModifierValue(UNIT_MOD_DAMAGE_MAINHAND, TOTAL_PCT));
+
+        float lo = 0.0f;
+        float hi = 0.0f;
+        self->CalculateMinMaxDamage(BASE_ATTACK, weaponNormalized, physical, lo, hi, 0);
+        lo += float(weaponFixed);
+        hi += float(weaponFixed);
+        ApplyPct(lo, weaponPctMod);
+        ApplyPct(hi, weaponPctMod);
+
+        uint32 doneLo = self->MeleeDamageBonusDone(target, uint32(std::max(0.0f, lo)), BASE_ATTACK, spec.info, spec.school);
+        uint32 doneHi = self->MeleeDamageBonusDone(target, uint32(std::max(0.0f, hi)), BASE_ATTACK, spec.info, spec.school);
+        doneLo = target->MeleeDamageBonusTaken(self, doneLo, BASE_ATTACK, spec.info, spec.school);
+        doneHi = target->MeleeDamageBonusTaken(self, doneHi, BASE_ATTACK, spec.info, spec.school);
+        if (physical)
+        {
+            doneLo = Unit::CalcArmorReducedDamage(self, target, doneLo, spec.info);
+            doneHi = Unit::CalcArmorReducedDamage(self, target, doneHi, spec.info);
+        }
+        proj.dmgLo += float(doneLo);
+        proj.dmgHi += float(doneHi);
+    }
+
+    // W2: Execute is a script-computed dummy (spell_warr_execute) — the
+    // one that matters for the arms kit. Mirrored: effect value + rage
+    // spent x the effect's damage multiplier + 20% AP, through the school
+    // damage pipelines. Sudden Death's rage save and the glyph are
+    // accepted drift. (Bloodthirst's AP% twin joins with a Fury kit.)
+    if (spec.decl && spec.decl->spellIdR1 == 5308 && spec.hostile && target != self)
+    {
+        int32 const rage = self->GetPower(POWER_RAGE);
+        int32 const rageUsed = std::min<int32>(300 - int32(spec.powerCost), rage);
+        float const bp = float(spec.info->Effects[EFFECT_0].CalcValue(self, nullptr, target))
+            + float(std::max(0, rageUsed)) * spec.info->Effects[EFFECT_0].DamageMultiplier
+            + self->GetTotalAttackPowerValue(BASE_ATTACK) * 0.2f;
+        uint32 done = self->SpellDamageBonusDone(target, spec.info, uint32(std::max(0.0f, bp)),
+            SPELL_DIRECT_DAMAGE, EFFECT_0);
+        done = target->SpellDamageBonusTaken(self, spec.info, done, SPELL_DIRECT_DAMAGE);
+        done = Unit::CalcArmorReducedDamage(self, target, done, spec.info);
+        proj.dmgLo += float(done);
+        proj.dmgHi += float(done);
     }
 
     // The CC lane: DR-adjusted PREDICTED duration at the level a cast NOW

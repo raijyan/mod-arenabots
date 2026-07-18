@@ -106,8 +106,11 @@ void Perception::Refresh(Map* map, Roster const& /*roster*/)
                     : 0.0f;
                 if (spec.powerCost && player->GetPower(spec.powerType) < int32(spec.powerCost))
                     readySec = UnitTrack::NEVER_SEC;
+                // W4: a Juggernaut warrior's Charge is an armed in-combat
+                // closer — her threat model (closer windows, A18) must
+                // see it, or she treats his 25y approach as safe air.
                 if (isCloser && (spec.requiresOutOfCombat || spec.HasRole(ROLE_OPENER))
-                    && player->IsInCombat())
+                    && player->IsInCombat() && !HasIgnoreAuraState(player, spec.info, 1))
                     readySec = UnitTrack::NEVER_SEC;
 
                 if (isCloser)
