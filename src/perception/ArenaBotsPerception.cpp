@@ -32,6 +32,29 @@ constexpr float APPROACH_DIST = 2.0f;
 constexpr uint32 TTD_WINDOW_MS = 3000;
 }
 
+float ClassReachYd(uint8 cls)
+{
+    switch (cls)
+    {
+        case CLASS_HUNTER:
+            return 35.0f;       // ranged autos + the shot family
+        case CLASS_MAGE:
+        case CLASS_WARLOCK:
+        case CLASS_PRIEST:
+        case CLASS_SHAMAN:
+        case CLASS_DRUID:
+            return 30.0f;       // the standard 3.3.5 spell range
+        default:
+            return 5.0f;        // melee: MELEE_CONTACT_YD, arithmetic unchanged
+    }
+}
+
+bool IsRangedAutoFighter(Player* player)
+{
+    return player->getClass() == CLASS_HUNTER
+        && player->GetWeaponForAttack(RANGED_ATTACK, true);
+}
+
 void Perception::Refresh(Map* map, Roster const& /*roster*/)
 {
     _map = map;
@@ -62,6 +85,7 @@ void Perception::Refresh(Map* map, Roster const& /*roster*/)
         track.team = team;
         track.pos = player->GetPosition();
         track.runSpeed = player->GetSpeed(MOVE_RUN);
+        track.reachYd = ClassReachYd(player->getClass());
         track.healthPct = player->GetHealthPct() / 100.0f;
         track.alive = player->IsAlive();
         track.ccd = player->HasUnitState(UNIT_STATE_LOST_CONTROL);

@@ -131,7 +131,13 @@ float SurvivalUrgency(float ttdSec)
 
 float ThreatImminence(WorldSnapshot::Foe const& foe)
 {
-    float const contactSec = foe.distToSelf / std::max(foe.runSpeed, 0.1f) + foe.ccSec;
+    // H2: a ranged foe with sight starts hurting at his reach, not at 0y —
+    // the run-16 finding (a 35y hunter priced as harmless air). Melee foes
+    // keep the original arithmetic exactly.
+    float dist = foe.distToSelf;
+    if (foe.reachYd > MELEE_CONTACT_YD && foe.losToSelf)
+        dist = std::max(0.0f, dist - foe.reachYd);
+    float const contactSec = dist / std::max(foe.runSpeed, 0.1f) + foe.ccSec;
     return std::clamp(1.0f - contactSec / CC_IMMINENCE_HORIZON_SEC, CC_IMMINENCE_FLOOR, 1.0f);
 }
 
@@ -754,7 +760,11 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
             if (ccSec <= 0.0f)
                 return;
             terms.ccDenial += ccSec * ThreatImminence(foe);
-            if (foe.ccSec <= 0.05f && foe.distToSelf <= MELEE_CONTACT_YD)
+            // H2: a shooter with sight inside his reach is dealing, so
+            // stopping him counts — same rule the melee-contact check has.
+            bool const dealing = foe.distToSelf <= MELEE_CONTACT_YD
+                || (foe.reachYd > MELEE_CONTACT_YD && foe.losToSelf && foe.distToSelf <= foe.reachYd);
+            if (foe.ccSec <= 0.05f && dealing)
                 stoppedDps += MELEE_HITTER_FRAC_PER_SEC * snap.selfMaxHp;
             foe.ccSec = std::max(foe.ccSec, ccSec);
         };
@@ -868,8 +878,12 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
                 continue;
             WorldSnapshot::Foe const& other = snap.foes[i];
             float const dist = std::hypot(other.x - snap.selfX, other.y - snap.selfY);
+            // H2: a ranged foe's window opens at his reach (with sight).
+            float const reach = other.reachYd > MELEE_CONTACT_YD && other.losToSelf
+                ? other.reachYd
+                : MELEE_CONTACT_YD;
             window = std::min(window,
-                std::max(0.0f, dist - MELEE_CONTACT_YD) / std::max(other.runSpeed, 0.1f) + other.ccSec);
+                std::max(0.0f, dist - reach) / std::max(other.runSpeed, 0.1f) + other.ccSec);
         }
         snap.stayWindowSec = window;
     }
@@ -1055,6 +1069,7 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
         foe.y = enemy.pos.GetPositionY();
         foe.netDps = enemy.dps;
         foe.runSpeed = enemy.runSpeed;
+        foe.reachYd = enemy.reachYd;
         foe.distToSelf = bot->GetExactDist2d(&enemy.pos);
         foe.ccSec = float(enemy.ccdRemainingMs) / 1000.0f;
         foe.kickReadySec = enemy.kickReadyInSec;

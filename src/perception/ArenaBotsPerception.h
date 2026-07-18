@@ -30,9 +30,20 @@
 #include <vector>
 
 class Map;
+class Player;
 
 namespace Arenabots
 {
+
+// H2: per-class sustained-damage reach (yards). The class-id default the
+// run-16 finding asked for; enemy books refine nothing yet — the table IS
+// the model until a validated need says otherwise.
+[[nodiscard]] float ClassReachYd(uint8 cls);
+
+// H1: does this bot fight with ranged autos (hunter with a ranged weapon
+// equipped)? Gates the Auto Shot servo, the band-hold chase, and the
+// dead-ring stay-window semantics.
+[[nodiscard]] bool IsRangedAutoFighter(Player* player);
 
 class CooldownLedger;
 class DRTracker;
@@ -59,6 +70,13 @@ struct UnitTrack
     uint32 castSpellId = 0;
     ObjectGuid castTargetGuid;
     bool stealthed = false;
+    // H2 (the run-16 ranged finding, both sides now measured): this unit's
+    // sustained-damage REACH. Un-kitted and kitted classes alike default by
+    // class id — a hunter at 35y is at maximum lethality, not "harmless
+    // air", and every contact clock that read melee-only priced him as
+    // such. Melee classes stay 5 (MELEE_CONTACT_YD) so all-melee arithmetic
+    // is unchanged.
+    float reachYd = 5.0f;
     bool closerReady = false;   // a gap closer is armed: inside its window with LoS this
                                 // unit moves at flight time, not run time (derived from
                                 // closerReadyInSec — kept for the movement scorers)

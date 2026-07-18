@@ -63,6 +63,27 @@ constexpr float KEEP_AWAY_LEG = 15.0f;
 constexpr float MELEE_HOLD_RANGE = 2.5f;
 constexpr float MELEE_RESUME_RANGE = 4.0f;
 
+// H2 — the range band. A ranged auto-fighter's loss condition is a RING,
+// not a hit: inside ~8y (spell min range + hitbox) every shot fails
+// TOO_CLOSE and the class is a melee bot holding a gun. The kill-chase
+// holds the band instead of walking to reach: plant at HOLD, resume past
+// RESUME (same hysteresis shape as the melee hold), and when the target
+// closes through the KITE trigger, leg back out — never backpedal, the
+// order is a run destination like any other. HOLD sits comfortably inside
+// the 35y shot ceiling so facing/range slack never eats the auto.
+constexpr float RANGED_HOLD_RANGE = 25.0f;
+constexpr float RANGED_RESUME_RANGE = 28.0f;
+constexpr float RANGED_KITE_TRIGGER = 10.0f;
+constexpr float RANGED_KITE_LEG = 12.0f;
+constexpr float DEAD_RING_YD = 8.0f;
+
+// H2 — ranged contact: an enemy whose reach covers a point he can SEE is
+// not travel-time away, he is shooting it now. Mirrors the A18 closer-
+// window collapse (release-then-contact: the CC clock still gates it).
+// Reach above MELEE_REACH_YD (the perception default) marks a shooter.
+constexpr float MELEE_REACH_YD = 5.0f;
+constexpr float RANGED_CONTACT_SEC = 0.5f;
+
 // A pillar swap must be the argmax for this many consecutive ticks before
 // the order changes (300ms at the 50ms tick).
 constexpr uint8 SWAP_COMMIT_TICKS = 6;
@@ -321,16 +342,25 @@ MoveOrder MovePlanner::Plan(Player* bot, BotState& state, PerceptionView const& 
     state.budget = MoveBudget();
     if (state.directive.objective == Objective::KILL || state.directive.objective == Objective::HIDE)
     {
+        // H2 (band pricing): for a ranged self the stay-window measures
+        // time-to-band-violation — an enemy ENTERING the dead ring — not
+        // time-to-contact; the losing state is the ring itself.
+        float const selfRing = IsRangedAutoFighter(bot) ? DEAD_RING_YD : 0.0f;
         float contact = MoveBudget::FREE_SEC;
         for (UnitTrack const& enemy : view.truth->OpponentsOf(state.team))
         {
             if (!enemy.alive)
                 continue;
             float const ccdSec = float(enemy.ccdRemainingMs) / float(IN_MILLISECONDS);
-            float enemyTime = bot->GetExactDist2d(&enemy.pos) / std::max(enemy.runSpeed, 0.1f) + ccdSec;
-            if (enemy.closerReady && bot->GetExactDist2d(&enemy.pos) <= CLOSER_REACH
+            float const dist = bot->GetExactDist2d(&enemy.pos);
+            float enemyTime = std::max(0.0f, dist - selfRing) / std::max(enemy.runSpeed, 0.1f) + ccdSec;
+            if (enemy.closerReady && dist <= CLOSER_REACH
                 && view.truth->RayLoS(bot->GetPosition(), enemy.pos))
                 enemyTime = std::min(enemyTime, CLOSER_FLIGHT_SEC + ccdSec);
+            // H2: inside a shooter's reach with sight = under fire now.
+            if (enemy.reachYd > MELEE_REACH_YD && dist <= enemy.reachYd
+                && view.truth->RayLoS(bot->GetPosition(), enemy.pos))
+                enemyTime = std::min(enemyTime, RANGED_CONTACT_SEC + ccdSec);
             contact = std::min(contact, enemyTime);
         }
         state.budget.stayWindowSec = contact;
@@ -364,9 +394,50 @@ MoveOrder MovePlanner::PlanChase(Player* bot, BotState const& state, Perception 
     order.active = true;
     order.dest = target->pos;
 
-    // B9: stand at reach and swing instead of dancing through the target.
     float const dist = bot->GetExactDist2d(&target->pos);
     bool const wasHolding = _meleeHold.contains(bot->GetGUID());
+
+    // H2: a ranged auto-fighter's kill-chase holds the BAND, not reach —
+    // the melee planner drove the hunter into its own 0-8y dead ring (the
+    // losing state by definition). Kite leg out when the target closes
+    // through the trigger; approach only to HOLD, and keep approaching
+    // while sight is broken (a band without LoS is no band).
+    if (IsRangedAutoFighter(bot))
+    {
+        if (dist < RANGED_KITE_TRIGGER)
+        {
+            _meleeHold.erase(bot->GetGUID());
+            float dx = bot->GetPositionX() - target->pos.GetPositionX();
+            float dy = bot->GetPositionY() - target->pos.GetPositionY();
+            float const len = std::sqrt(dx * dx + dy * dy);
+            if (len < 0.01f)
+            {
+                dx = 1.0f;
+                dy = 0.0f;
+            }
+            else
+            {
+                dx /= len;
+                dy /= len;
+            }
+            order.dest.Relocate(bot->GetPositionX() + dx * RANGED_KITE_LEG,
+                                bot->GetPositionY() + dy * RANGED_KITE_LEG,
+                                bot->GetPositionZ());
+            return order;
+        }
+
+        if (truth.RayLoS(bot->GetPosition(), target->pos)
+            && dist <= (wasHolding ? RANGED_RESUME_RANGE : RANGED_HOLD_RANGE))
+        {
+            _meleeHold.insert(bot->GetGUID());
+            order.dest = bot->GetPosition();
+            return order;
+        }
+        _meleeHold.erase(bot->GetGUID());
+        return order;    // direct approach to the band; chase styles are a melee vocabulary
+    }
+
+    // B9: stand at reach and swing instead of dancing through the target.
     if (dist <= (wasHolding ? MELEE_RESUME_RANGE : MELEE_HOLD_RANGE))
     {
         _meleeHold.insert(bot->GetGUID());
@@ -785,6 +856,14 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState& state, Perception const& 
                     && truth.RayLoS(hide, enemy.pos))
                     enemyTime = std::min(enemyTime, CLOSER_FLIGHT_SEC + ccdSec);
 
+                // H2: a candidate a shooter can see inside his reach is
+                // under fire on arrival — the run-16 finding's hide-side
+                // half (she treated the 35y hunter as harmless distance
+                // and stood in his sightline; A22/A24 flags, runs 16-18).
+                if (enemy.reachYd > MELEE_REACH_YD && enemy.pos.GetExactDist2d(&hide) <= enemy.reachYd
+                    && truth.RayLoS(hide, enemy.pos))
+                    enemyTime = std::min(enemyTime, RANGED_CONTACT_SEC + ccdSec);
+
                 // A chaser on this pillar's ring must WRAP to the candidate
                 // like she does — straight-line time through the stone
                 // understated them by ~1s and biased the score against
@@ -937,6 +1016,12 @@ MoveOrder MovePlanner::PlanHide(Player* bot, BotState& state, Perception const& 
             if (enemy.closerReady && enemy.pos.GetExactDist2d(px, py) <= CLOSER_REACH
                 && truth.RayLoS(bot->GetPosition(), enemy.pos))
                 enemyTime = std::min(enemyTime, CLOSER_FLIGHT_SEC + ccdSec);
+
+            // H2: standing in a shooter's sight inside his reach — the
+            // stay-window is already spent.
+            if (enemy.reachYd > MELEE_REACH_YD && enemy.pos.GetExactDist2d(px, py) <= enemy.reachYd
+                && truth.RayLoS(bot->GetPosition(), enemy.pos))
+                enemyTime = std::min(enemyTime, RANGED_CONTACT_SEC + ccdSec);
 
             float const enemyCentreDist = enemy.pos.GetExactDist2d(&anchor.centre);
             if (enemyCentreDist <= anchor.cornerRadius + HIDE_GAP + HUG_RANGE)

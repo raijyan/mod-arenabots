@@ -52,6 +52,10 @@ struct WorldSnapshot
         float netDps = 0.0f;        // net LOSS rate (heals netted out)
         float runSpeed = 7.0f;
         float distToSelf = 0.0f;
+        // H2: sustained-damage reach (class-default via perception). A
+        // ranged foe WITH sight is in contact inside this radius — the
+        // contact clocks subtract it; melee stays 5 and prices as before.
+        float reachYd = 5.0f;
         float ccSec = 0.0f;
         float kickReadySec = 3600.0f;
         float closerReadySec = 3600.0f;

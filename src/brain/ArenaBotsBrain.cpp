@@ -11,6 +11,7 @@
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
+#include "Spell.h"
 #include "StringFormat.h"
 #include "Timer.h"
 
@@ -47,6 +48,20 @@ void ArenaBrain::Update(uint32 diff)
 
 namespace
 {
+// H1 — Auto Shot. Not a button, a standing auto-repeat (spell 75) the core
+// itself re-fires off the ranged weapon timer. VERIFIED on our core
+// (Unit.cpp _UpdateAutoRepeatSpell): Auto Shot is exempt from the moving
+// interrupt — it keeps firing on the run so long as CheckCast (facing,
+// range, LoS, ammo) passes at each timer tick. So no stutter-step servo is
+// needed here: the servo reduces to arming the repeat and keeping the
+// facing honest while the movement layer holds the band.
+constexpr uint32 AUTO_SHOT_SPELL = 75;
+
+// Inside this the shot fails TOO_CLOSE and hands are the better weapon —
+// matches the movement layer's dead ring (the kite leg is already pulling
+// out; swing while it does).
+constexpr float RANGED_SWING_MIN_YD = 8.0f;
+
 char ObjectiveTag(Objective objective)
 {
     switch (objective)
@@ -177,22 +192,51 @@ void ArenaBrain::Think()
                 if (Player* focus = ObjectAccessor::FindPlayer(state.directive.focus))
                     if (focus->IsInWorld() && focus->IsAlive())
                     {
-                        // B15: fear/confuse (SetControlled) clears
-                        // UNIT_STATE_MELEE_ATTACKING but KEEPS m_attacking,
-                        // and nothing core-side ever re-adds the state — so
-                        // a victim-equality guard alone wedges the swing
-                        // loop off forever after the first scream. Attack()
-                        // on the unchanged victim just restores the state.
-                        if (bot->GetVictim() != focus || !bot->HasUnitState(UNIT_STATE_MELEE_ATTACKING))
-                            bot->Attack(focus, true);
+                        // H1: the ranged fighter's swing loop. Victim latch
+                        // WITHOUT the melee charge, the auto-repeat armed
+                        // (and re-aimed on focus swaps — the standing
+                        // repeat keeps its old target otherwise), facing
+                        // held whenever the arc would eat the next shot.
+                        if (IsRangedAutoFighter(bot) && bot->GetExactDist2d(focus) > RANGED_SWING_MIN_YD)
+                        {
+                            if (bot->GetVictim() != focus)
+                                bot->Attack(focus, false);
 
-                        // B9: a chaser HOLDING at reach no longer has the
-                        // spline steering his orientation — keep him faced
-                        // on the orbiting target or every auto whiffs the
-                        // arc check (the zero-damage jiggle's other half).
-                        if (!bot->HasUnitState(UNIT_STATE_CASTING) && bot->IsWithinMeleeRange(focus)
-                            && !bot->HasInArc(float(M_PI) * 0.5f, focus))
-                            bot->SetFacingToObject(focus);
+                            Spell const* repeat = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL);
+                            if ((!repeat || repeat->m_targets.GetUnitTargetGUID() != focus->GetGUID())
+                                && !bot->HasUnitState(UNIT_STATE_CASTING) && bot->HasSpell(AUTO_SHOT_SPELL))
+                                bot->CastSpell(focus, AUTO_SHOT_SPELL, false);
+
+                            // Run-18 machinery: SetInFront writes the
+                            // orientation the shot's CheckCast reads even
+                            // mid-move; the spline call handles the
+                            // planted case (band hold) for the client.
+                            if (!bot->HasUnitState(UNIT_STATE_CASTING)
+                                && !bot->HasInArc(2.0f * float(M_PI) / 3.0f, focus))
+                            {
+                                bot->SetInFront(focus);
+                                bot->SetFacingToObject(focus);
+                            }
+                        }
+                        else
+                        {
+                            // B15: fear/confuse (SetControlled) clears
+                            // UNIT_STATE_MELEE_ATTACKING but KEEPS m_attacking,
+                            // and nothing core-side ever re-adds the state — so
+                            // a victim-equality guard alone wedges the swing
+                            // loop off forever after the first scream. Attack()
+                            // on the unchanged victim just restores the state.
+                            if (bot->GetVictim() != focus || !bot->HasUnitState(UNIT_STATE_MELEE_ATTACKING))
+                                bot->Attack(focus, true);
+
+                            // B9: a chaser HOLDING at reach no longer has the
+                            // spline steering his orientation — keep him faced
+                            // on the orbiting target or every auto whiffs the
+                            // arc check (the zero-damage jiggle's other half).
+                            if (!bot->HasUnitState(UNIT_STATE_CASTING) && bot->IsWithinMeleeRange(focus)
+                                && !bot->HasInArc(float(M_PI) * 0.5f, focus))
+                                bot->SetFacingToObject(focus);
+                        }
                     }
         }
 
@@ -231,17 +275,39 @@ BotTickRecord ArenaBrain::MakeRecord(Player* bot, BotState const& state)
     if (state.directive.objective == Objective::KILL)
         if (Player* focus = ObjectAccessor::FindPlayer(state.directive.focus))
         {
-            if (bot->HasUnitState(UNIT_STATE_MELEE_ATTACKING))
-                rec.swingMask |= 0x1;
-            if (bot->GetVictim() == focus)
-                rec.swingMask |= 0x2;
-            if (bot->IsWithinMeleeRange(focus))
-                rec.swingMask |= 0x4;
-            if (bot->HasInArc(2.0f * float(M_PI) / 3.0f, focus))
-                rec.swingMask |= 0x8;
-            if (bot->isAttackReady(BASE_ATTACK))
-                rec.swingMask |= 0x10;
-            rec.swingTimerMs = bot->getAttackTimer(BASE_ATTACK);
+            // H1: the ranged fighter samples the RANGED loop — bit 0x1 is
+            // "auto-repeat armed" (his MELEE_ATTACKING equivalent), 0x4 is
+            // "in band", the timer is the shot timer. Same one-glance
+            // diagnosis the melee mask bought in B15, gun flavour.
+            if (IsRangedAutoFighter(bot))
+            {
+                if (bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
+                    rec.swingMask |= 0x1;
+                if (bot->GetVictim() == focus)
+                    rec.swingMask |= 0x2;
+                float const dist = bot->GetExactDist2d(focus);
+                if (dist > RANGED_SWING_MIN_YD && dist <= 35.0f)
+                    rec.swingMask |= 0x4;
+                if (bot->HasInArc(2.0f * float(M_PI) / 3.0f, focus))
+                    rec.swingMask |= 0x8;
+                if (bot->isAttackReady(RANGED_ATTACK))
+                    rec.swingMask |= 0x10;
+                rec.swingTimerMs = bot->getAttackTimer(RANGED_ATTACK);
+            }
+            else
+            {
+                if (bot->HasUnitState(UNIT_STATE_MELEE_ATTACKING))
+                    rec.swingMask |= 0x1;
+                if (bot->GetVictim() == focus)
+                    rec.swingMask |= 0x2;
+                if (bot->IsWithinMeleeRange(focus))
+                    rec.swingMask |= 0x4;
+                if (bot->HasInArc(2.0f * float(M_PI) / 3.0f, focus))
+                    rec.swingMask |= 0x8;
+                if (bot->isAttackReady(BASE_ATTACK))
+                    rec.swingMask |= 0x10;
+                rec.swingTimerMs = bot->getAttackTimer(BASE_ATTACK);
+            }
         }
 
     rec.planFirstSpell = state.plan.firstSpell;
