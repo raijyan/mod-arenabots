@@ -142,9 +142,10 @@ CastBid handshake prices against the MovePlanner's stay-window. A MOVE slot is
 just "no button worth pressing". Aura gates and cooldowns are CLOCKS on the
 snapshot (never binary filters), so a gated cast is plannable as
 `[hold(gate)>cast]` and fires on the first tick the gate confirms open.
-Deferred CC pays a delay cost (value x (1 - start/duration)) — anything
-deliverable now-or-later without a delay cost gets postponed forever by the
-argmax (finding B16).
+ALL future-slot value decays with its start time (x (1 - start/horizon), B19):
+anything deliverable now-or-later without a delay cost gets postponed forever
+by the argmax — CC (B16), dying-heals (B18's bleed ledger), and quiet-mode
+renews (B19) each rediscovered this before it became the one structural rule.
 
 ### 4c. Targeting / CC / cooldowns — the team layer
 Kept in concept from the old ArenaBrain: phase machine (OPENER→NEUTRAL→

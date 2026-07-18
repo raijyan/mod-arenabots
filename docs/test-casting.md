@@ -46,7 +46,7 @@ python3 tools/regression_hide_nearest.py <log> # movement must stay green
 | S4 charged into the scream | hold-for-Intercept | a closer landed and its caster was feared within 1s — depth-2 should have held for the break |
 | S5 wasted heal | GCD economy | a hard heal started at >=95% hp (finding B5's gates-open spam — tie-break priors are not reasons to cast) |
 | S6 swing wedge | melee fundamentals | a KILL bot sat in melee range of its focus for 3s+ with UNIT_STATE_MELEE_ATTACKING down (finding B15 — fear clears the state, keeps the victim, and nothing core-side re-adds it), or with every swing gate green and the attack timer pinned ready (swings should fire and don't) |
-| S7 held fear | CC economy | scream off cooldown with 2+ un-feared enemies inside 8y, continuously for 5s+, without casting (finding B16 — within-horizon planning gave deferred CC full value, so slot-1 MOVE-gain postponed the scream forever; fixed by the start/duration delay discount + CC pulling silenced hitters out of the modeled incoming rate + aura-gate CLOCKS with unlock-edge re-search) |
+| S7 held fear | CC economy | scream off cooldown with 2+ un-feared enemies inside 8y, continuously for 5s+, without casting (finding B16 — within-horizon planning gave deferred CC full value, so slot-1 MOVE-gain postponed the scream forever; fixed by B19's universal future-slot decay + CC pulling silenced hitters out of the modeled incoming rate + aura-gate CLOCKS with unlock-edge re-search) |
 
 Reported (compare against the baseline once frozen):
 

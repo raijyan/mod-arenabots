@@ -509,25 +509,20 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
     // arrives free via the projection's adjusted duration).
     //
     // Finding B16 (run 7: scream held 32.6s and 43.0s past ready with 2-3
-    // warriors inside the radius the WHOLE time): within a 3s horizon,
-    // "CC now" and "CC in 1.5s" denied identical cc-seconds, so slot-1
-    // MOVE-gain postponed the cast 50ms at a time, forever — the A18/A20
-    // false leave-later promise reborn in planning space. Two repairs:
-    // (a) deferred CC forfeits startSec of its own window — value scales
-    // by 1 - start/duration (a held fear decays, a slot-1 fear doesn't);
-    // (b) a LANDED CC stops the bleeding — feared contact hitters come
-    // out of the modeled incoming rate, so the post-CC snapshot really is
-    // safer and everything downstream (TTD, urgency, heal sizing) sees it.
+    // warriors inside the radius the WHOLE time): a LANDED CC stops the
+    // bleeding — feared contact hitters come out of the modeled incoming
+    // rate, so the post-CC snapshot really is safer and everything
+    // downstream (TTD, urgency, heal sizing) sees it. The now-or-later
+    // half of B16 (deferred CC priced equal to CC-now) is handled by the
+    // UNIVERSAL future-slot decay at the beam level (B19) — CC was just
+    // the first effect class caught postponing.
     if (proj.ccAppliedMs > 0)
     {
         float const ccSec = float(proj.ccAppliedMs) / 1000.0f;
-        float const delayFrac = ccSec > 0.0f
-            ? std::clamp(1.0f - snap.nowSec / ccSec, 0.0f, 1.0f)
-            : 0.0f;
         float stoppedDps = 0.0f;
         auto ccOne = [&](WorldSnapshot::Foe& foe)
         {
-            terms.ccDenial += ccSec * ThreatImminence(foe) * delayFrac;
+            terms.ccDenial += ccSec * ThreatImminence(foe);
             if (foe.ccSec <= 0.05f && foe.distToSelf <= MELEE_CONTACT_YD)
                 stoppedDps += MELEE_HITTER_FRAC_PER_SEC * snap.selfMaxHp;
             foe.ccSec = std::max(foe.ccSec, ccSec);
@@ -958,6 +953,18 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
                 continue;
 
             EnumerateCands(node.snap, *book, bot, state, false, cands2);
+
+            // Finding B19 (run 9: [MOVE>renew] stood 13s at 80% hp, renew
+            // never fired — the B16 postponement shape, third effect
+            // class). Structural rule replacing the per-effect patches:
+            // ALL future-slot value decays with its start time. Value
+            // deliverable now is worth more now; a slot-2 promise fades
+            // toward the horizon, so parking a live cast behind a rolling
+            // MOVE can never beat casting it — the incumbent MOVE-first
+            // line loses to cast-first by the decayed difference.
+            float const futureMult = std::clamp(
+                1.0f - node.snap.nowSec / PLAN_HORIZON_SEC, 0.0f, 1.0f);
+
             float bestGain = 0.0f;
             TermBreakdown bestTerms;
             Action bestAct;
@@ -972,7 +979,7 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
                 WorldSnapshot after = node.snap;
                 TermBreakdown terms;
                 float const dur = EvalAction(cand, after, bot, terms);
-                float const gain = Weighted(terms, weights);
+                float const gain = Weighted(terms, weights) * futureMult;
                 if (!found || gain > bestGain)
                 {
                     found = true;
@@ -1096,6 +1103,11 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
             {
                 std::vector<Cand> followups;
                 EnumerateCands(after, *book, bot, state, false, followups);
+                // B19: same future-slot decay as the beam — the abort
+                // compare stays a fair fight (B10) only if both sides
+                // price their follow-up slots identically.
+                float const followMult = std::clamp(
+                    1.0f - after.nowSec / PLAN_HORIZON_SEC, 0.0f, 1.0f);
                 float bestFollow = 0.0f;
                 for (Cand const& follow : followups)
                 {
@@ -1105,7 +1117,7 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
                     WorldSnapshot followSnap = after;
                     TermBreakdown followTerms;
                     EvalAction(follow, followSnap, bot, followTerms);
-                    bestFollow = std::max(bestFollow, Weighted(followTerms, weights));
+                    bestFollow = std::max(bestFollow, Weighted(followTerms, weights) * followMult);
                 }
                 incumbent += bestFollow;
             }
