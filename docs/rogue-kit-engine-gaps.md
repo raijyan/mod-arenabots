@@ -472,7 +472,21 @@ both the defensive ccDenial and the team-enable, so the chain self-sequences
 target adds nothing. It reused the beam's already-marched `foe.ccSec`, so no
 R7 read was needed; the one open refinement is per-CC-type granularity (a
 hard stun over a breakable fear is under-credited by the lumped clock —
-R7's job). Two further model gaps stand:
+R7's job).
+
+**R18.1b (breakable CC on the focus) LANDED:** she was opening the priest
+with Blind — at the opener her allies were not yet in reach, so Cheap Shot's
+team-enable was thin (1 dealer) and Blind's raw 10s + peel utility edged it.
+A breakable CC on the kill target is now suppressed (you break it the instant
+you damage your own focus), so a hard stun opens; off the focus breakable CC
+keeps its peel value. Two log observations remain, and BOTH are existing
+open items, not new: a **very short Kidney** on a target she can't build CP
+on (Backstab NOT_BEHIND from the front → low-CP finisher — **R2**, the
+rear-arc chase), and a **reopen Kidney that still overlaps** Cheap Shot by
+~1s (the marginal discounts the overlap but the non-overlap tail still beats
+building CP and deferring to a seamless chain — that seamless-chain / CP-as-
+investment value is **R18 Part 2 below**, the chain bonus). Two further
+model gaps stand:
 
 1. **Silence value must be contextual, not flat.** Garrote's silence is
    ~0 against a non-caster (a warrior) and against a caster with no
