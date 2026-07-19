@@ -881,17 +881,36 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
             bool const isFocus = snap.focusFoeIdx >= 0
                 && foe.guid == snap.foes[snap.focusFoeIdx].guid;
 
+            // Existing HARD hold on this foe (a breakable CC doesn't "hold" —
+            // it breaks on the next hit, so it never counts as stacking).
+            float const existingHardHold = foe.ccBreakable ? 0.0f : foe.ccSec;
+
             // R18.1b: a BREAKABLE CC on the KILL TARGET is counterproductive —
             // you break it the instant you damage your own focus, and it
-            // enables no kill — so its ccDenial is suppressed on the focus. A
-            // hard stun (Cheap Shot) wins the opener instead of a Blind you
-            // would immediately break. Off the focus, breakable CC keeps full
-            // value (fear the warrior off the healer — a real peel). This is
-            // why she opened the priest with Blind: at the opener her allies
-            // were not yet in reach, so Cheap Shot's team-enable was thin and
-            // Blind's raw 10s edged it.
-            float const focusBreakPenalty = (!hardCC && isFocus) ? 0.0f : 1.0f;
-            terms.ccDenial += marginalCc * ThreatImminence(foe) * answerFactor * focusBreakPenalty;
+            // enables no kill — so it is suppressed on the focus, so a hard
+            // stun (Cheap Shot) opens instead of a Blind you would break.
+            // EXCEPTION (Mike): a breakable CC on the focus is still worth it
+            // as an emergency INTERRUPT — if the focus is casting, the Blind
+            // stops the cast. (The full "only when no other interrupt is left"
+            // and the coordinated-swap read are the interrupt-economy / team-
+            // brain layer, R7.) Off the focus, breakable CC keeps full peel
+            // value (fear the warrior off the healer, sheep the off-lane).
+            bool const breakableFocusWaste = !hardCC && isFocus && !foe.CastingNow();
+
+            // R18 Part 2 (the chain): do NOT stack a hard stun on a still-
+            // hard-stunned kill target. A second stun landing while the first
+            // has more than CHAIN_SEAM_SEC left is suppressed, so the greedy
+            // per-tick choice builds combo points until the SEAM and lands a
+            // full Kidney as Cheap Shot expires — the seamless CS->KS chain,
+            // not the ~1s overlap the reopen kept showing. A stun over a
+            // BREAKABLE fear is not stacking (existingHardHold = 0) and fires.
+            // Only the CC-VALUE is gated: an ability whose worth is shatter
+            // DAMAGE on a held target (mage Deep Freeze) still fires on its
+            // kill term, so this does not break the intended shatter overlap.
+            bool const chainDefer = hardCC && isFocus && existingHardHold > CHAIN_SEAM_SEC;
+
+            float const ccValueMult = (breakableFocusWaste || chainDefer) ? 0.0f : 1.0f;
+            terms.ccDenial += marginalCc * ThreatImminence(foe) * answerFactor * ccValueMult;
 
             // R18.1: team-enabling value. A HARD stun/root on the KILL target
             // is worth the free-damage window it opens — the target held
@@ -902,8 +921,10 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
             // the contact dealers (self + allies in reach of the held foe)
             // and discounted by the same answerFactor — they trinket out of
             // the window. This is what makes the control rogue open with
-            // control instead of a bleed.
-            if (hardCC && isFocus)
+            // control instead of a bleed. Gated on !chainDefer so a stun
+            // stacked inside an active hard stun earns no team-enable either
+            // — it waits for the seam.
+            if (hardCC && isFocus && !chainDefer)
             {
                 int contactDealers = 1;     // self: a melee stun lands us on the target
                 for (uint8 ai = 0; ai < snap.allyCount; ++ai)

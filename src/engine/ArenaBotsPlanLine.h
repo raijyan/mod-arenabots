@@ -211,6 +211,12 @@ constexpr float KILL_ENABLE_PER_DEALER_SEC = 2.0f;
 constexpr float CONTACT_MARGIN_YD = 1.0f;   // slack on an ally's reach to the held target
 constexpr float CC_ALLY_IDLE_SEC = 0.5f;    // an ally CC'd longer than this can't capitalize
 
+// R18 Part 2: the CHAIN SEAM. A hard stun landing while the kill target still
+// has more than this much hard stun left is "stacking" — suppressed, so the
+// stun chain (Cheap Shot -> Kidney) fires seamlessly at the seam instead of
+// overlapping. ~1 GCD, so the follow-up queues just as the first stun ends.
+constexpr float CHAIN_SEAM_SEC = 1.0f;
+
 // resourceCost: spend x scarcity (hinged on the pool fraction left).
 constexpr float RESOURCE_SCARCITY_WEIGHT = 2.0f;
 
