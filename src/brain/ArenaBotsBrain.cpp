@@ -31,7 +31,7 @@ void ArenaBrain::Update(uint32 diff)
     _timer += diff;
     if (_timer < _tickMs)
     {
-        // Between ticks: the cast pump (Mike's queue — the world loop runs
+        // Between ticks: the cast pump (the queue — the world loop runs
         // ~every ms, so an armed order fires the moment its clocks open
         // instead of waiting out the tick quantum).
         for (auto& [guid, state] : _roster)
@@ -111,6 +111,32 @@ void ArenaBrain::Think()
                 }
             }
 
+    // Aura gain/loss transitions — one AURA event per aura applied/faded per
+    // player. Mirrors the CC diff: a per-tick set diff, so the steady-state
+    // passive/item auras log once (first sighting) then fall silent and only
+    // real changes surface. This is the line that would have settled "was the
+    // rogue stealthed?" — a gate-applied stealth casts no spell, so the gain
+    // at match open and the loss when the opener breaks it are the only trail.
+    if (_log.IsOpen())
+        for (TeamId side : { TEAM_ALLIANCE, TEAM_HORDE })
+            for (UnitTrack const& track : _perception.Team(side))
+            {
+                Player* p = ObjectAccessor::FindPlayer(track.guid);
+                if (!p)
+                    continue;
+                std::unordered_set<uint32> cur;
+                for (auto const& pair : p->GetAppliedAuras())
+                    cur.insert(pair.first);
+                std::unordered_set<uint32>& prev = _lastAuras[track.guid];
+                for (uint32 id : cur)
+                    if (!prev.contains(id))
+                        _log.Event("AURA", Acore::StringFormat("name={} gain={}", track.name, id));
+                for (uint32 id : prev)
+                    if (!cur.contains(id))
+                        _log.Event("AURA", Acore::StringFormat("name={} lose={}", track.name, id));
+                prev = std::move(cur);
+            }
+
     // GATE 5: team decisions rewrite every Directive.
     _teamPlay.Decide(view, _roster);
 
@@ -126,7 +152,7 @@ void ArenaBrain::Think()
             continue;
 
         // Run 18: the dead don't plan. Only the EXECUTORS were alive-gated,
-        // so Priestie's corpse ran the full beam search for 29 seconds
+        // so a dead bot's corpse ran the full beam search for 29 seconds
         // (planScore ticking, CC-PASS firing on a 0-mana corpse). Orders
         // clear so nothing stale fires on a resurrect; the tick record
         // stays — the replay needs the body.
@@ -319,6 +345,9 @@ BotTickRecord ArenaBrain::MakeRecord(Player* bot, BotState const& state)
     rec.ordersIssued = state.order.ordersIssued;
     rec.reasserts = state.order.reasserts;
     rec.healthPct = bot->GetHealthPct() / 100.0f;
+    rec.stealthed = bot->HasStealthAura();
+    rec.inCombat = bot->IsInCombat();
+    rec.power = bot->GetPower(bot->getPowerType());
     if (UnitTrack const* self = _perception.Track(bot->GetGUID()))
         rec.ttdSec = self->ttdSec;
 

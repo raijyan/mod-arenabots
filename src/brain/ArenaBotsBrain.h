@@ -34,6 +34,8 @@
 #include "ArenaBotsTeamPlay.h"
 
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 class ChatHandler;
@@ -99,6 +101,12 @@ private:
     // Run 19: last silent Auto-Shot refusal per bot (0 = firing clean) —
     // transition-filters the AUTO-MISS diagnostic.
     std::unordered_map<ObjectGuid, uint32> _lastAutoMiss;
+    // Aura gain/loss transitions logged as AURA events. Steady-state passive
+    // and item auras appear once (first sighting) then go quiet — only real
+    // changes emit after. Ground truth a pre-gate stealth leaves nowhere
+    // else: it casts no Stealth spell, so the loss event is the only record
+    // of exactly when the opener window closed.
+    std::unordered_map<ObjectGuid, std::unordered_set<uint32>> _lastAuras;
 
     // The pipeline, in tick order.
     Perception _perception;

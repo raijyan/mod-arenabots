@@ -75,6 +75,15 @@ struct BotTickRecord
     // a missing bit names the failing gate.
     uint32 swingMask = 0;
     int32 swingTimerMs = 0;
+
+    // Opener diagnosis. "No Cheap Shot" is unreadable without these: a
+    // pre-stealthed opener (stealth applied at the gate) casts no Stealth
+    // spell to log, so cast-absence can NOT stand in for "unstealthed" —
+    // this flag is the only ground truth. combat + power gate whether a
+    // stealth opener is even a legal candidate.
+    bool stealthed = false;
+    bool inCombat = false;
+    int32 power = 0;
 };
 
 class FightLog
