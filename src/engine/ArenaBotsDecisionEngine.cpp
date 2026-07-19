@@ -1475,6 +1475,17 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
         // The refresh now fires on the first tick that confirms the gate
         // open.
         || (standing.nextClockEdgeMs && nowMs >= standing.nextClockEdgeMs)
+        // The stealth opener window is measured in single ticks: the rogue
+        // reaches Cheap Shot range AND line of sight AND stealth for one tick
+        // before a stray DoT/AoE strips it (drill fight-4-1784426110: in-range
+        // + LoS + stealthed at t=309, the enemy priest's SW:P broke stealth at
+        // t=310 — the opener never got a search). The two-speed slot stamp let
+        // that decisive tick coast on a standing MOVE. While stealthed, decide
+        // EVERY tick: the window is too short to pace, and searching every tick
+        // lets Premeditation (30y) fire on the approach and Cheap Shot fire the
+        // instant range + LoS align. Stealth is self-limiting — the opener ends
+        // it — so the extra searches are bounded to the pre-engage seconds.
+        || bot->HasStealthAura()
         || getMSTimeDiff(standing.sinceMs, nowMs) > STANDING_MAX_AGE_MS;
 
     auto noteState = [&]
