@@ -841,6 +841,19 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
         {
             if (ccSec <= 0.0f)
                 return;
+            // R18.1a: the MARGINAL lockdown. Price CC by what it adds BEYOND
+            // the CC already on the target — max(0, newEnd - currentEnd) —
+            // not its own full duration. R18.1 was blind to existing CC, so
+            // Kidney and Blind both scored full on an already-stunned target
+            // and fired immediately; the marginal self-sequences the chain
+            // (Kidney ~0 during Cheap Shot, full as it expires — the CS->KS
+            // chain landing naturally) and re-CCing a held target adds
+            // nothing. foe.ccSec is the current remaining (live CC + this
+            // plan's earlier slots, marched by the beam), so no R7 read is
+            // needed for the lumped clock; per-CC-type granularity (a hard
+            // stun over a breakable fear) is R7's refinement. The applied-
+            // duration update below still uses the full ccSec.
+            float const marginalCc = std::max(0.0f, ccSec - foe.ccSec);
             // P12: forcing-vs-landing. If this foe's break is up AND it
             // covers this mechanic, the CC is forced (baited), not landed —
             // it keeps FORCING_CC_FRAC of the value (burns their cooldown so
@@ -856,7 +869,7 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
                 || (spec.mechanicMask & WARD_FORCEABLE);
             bool const forced = foe.answerReadySec <= ANSWER_READY_SEC && answerCovers;
             float const answerFactor = forced ? FORCING_CC_FRAC : 1.0f;
-            terms.ccDenial += ccSec * ThreatImminence(foe) * answerFactor;
+            terms.ccDenial += marginalCc * ThreatImminence(foe) * answerFactor;
 
             // R14: which mechanics break on damage (defined here so R18 can
             // also ask "is this a HARD stun/root" — the same distinction).
@@ -892,7 +905,7 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
                     if (dx * dx + dy * dy <= reach * reach)
                         ++contactDealers;
                 }
-                terms.ccDenial += ccSec * KILL_ENABLE_PER_DEALER_SEC
+                terms.ccDenial += marginalCc * KILL_ENABLE_PER_DEALER_SEC
                     * float(contactDealers) * answerFactor;
             }
 
