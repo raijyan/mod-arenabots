@@ -753,6 +753,22 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
         }
     }
 
+    // 2c. R13.x (Mike) — combo-point GENERATION value: a builder that adds a
+    // point on the kill target is worth the stored finisher-progress that
+    // point unlocks (a Kidney/Eviscerate is only as big as the CP fuelling
+    // it). Without it the engine picked builders by raw damage — Sinister
+    // Strike over Sub's Hemorrhage — blind to Hemorrhage building the SAME
+    // point for far less energy; crediting the point lets the resourceCost
+    // (energy) term break the tie toward the efficient generator. Capped at 5
+    // CP (a builder at max pool adds nothing). Rogue/cat only (grantsCombo).
+    if (spec.grantsComboPoints > 0 && cand.foeIdx >= 0 && snap.foes[cand.foeIdx].alive)
+    {
+        int const before = int(snap.foes[cand.foeIdx].comboPoints);
+        int const added = std::min(5, before + int(spec.grantsComboPoints)) - before;
+        if (added > 0)
+            terms.killProgress += float(added) * CP_GEN_VALUE_SEC;
+    }
+
     // 2b. manaWar (P4): a burned fraction of an enemy mana bar is denied
     // heals — the disc priest's stated 2v2 win condition, previously
     // invisible to every layer. Prices itself out vs rage/energy users

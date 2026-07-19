@@ -226,6 +226,15 @@ constexpr float CHAIN_SEAM_SEC = 1.0f;
 // (Cheap Shot generates CP, it doesn't need them) are untouched.
 constexpr float FINISHER_EFFICIENT_CP = 5.0f;
 
+// R13.x (generation side): the STORED value of one combo point built on the
+// kill target — the finisher-progress it unlocks. Without it the engine
+// chose builders by raw damage (Sinister Strike over Sub's Hemorrhage),
+// blind to Hemorrhage generating the SAME point for far less energy; now the
+// point is credited and the resourceCost (energy) term breaks the tie toward
+// the efficient generator. Tuning knob — kept below the per-CP finisher
+// value so a built point is worth less than the finisher that cashes it in.
+constexpr float CP_GEN_VALUE_SEC = 3.0f;
+
 // resourceCost: spend x scarcity (hinged on the pool fraction left).
 constexpr float RESOURCE_SCARCITY_WEIGHT = 2.0f;
 
