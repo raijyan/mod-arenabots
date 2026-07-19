@@ -460,7 +460,15 @@ MoveOrder MovePlanner::PlanChase(Player* bot, BotState const& state, Perception 
     // the remaining M1 refinement — not wired here yet).
     if (WantsRangeBand(bot))
     {
-        if (dist < RANGED_KITE_TRIGGER)
+        bool const sight = truth.RayLoS(bot->GetPosition(), target->pos);
+
+        // Kite only with the target IN SIGHT. Legging away to hold a band we
+        // cannot shoot across is pointless, and it deadlocks LoS reacquisition:
+        // a pillar sitting at the kite radius means every LoS-seeking step in
+        // crosses the trigger and bounces straight back out, so sight is never
+        // regained (drill: the hunter jiggled 12s at ~10y from a stunned healer
+        // he could not see). Sightless => seek LoS below (approach/tangent).
+        if (sight && dist < RANGED_KITE_TRIGGER)
         {
             _meleeHold.erase(bot->GetGUID());
             float dx = bot->GetPositionX() - target->pos.GetPositionX();
@@ -482,7 +490,6 @@ MoveOrder MovePlanner::PlanChase(Player* bot, BotState const& state, Perception 
             return order;
         }
 
-        bool const sight = truth.RayLoS(bot->GetPosition(), target->pos);
         if (sight && dist <= (wasHolding ? RANGED_RESUME_RANGE : RANGED_HOLD_RANGE))
         {
             _meleeHold.insert(bot->GetGUID());
