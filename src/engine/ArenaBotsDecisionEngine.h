@@ -68,6 +68,7 @@ private:
         bool lastAnyCcd = false;
         bool lastCloserArmed = false;
         bool lastKickArmed = false;
+        bool lastAnyCasting = false;
         uint32 castStartMs = 0;         // observed start of our own cast (remaining-time tracking)
         uint32 castSpellId = 0;
         uint32 busyUntilMs = 0;         // MOVE/HOLD slot pacing: no idle full search inside it

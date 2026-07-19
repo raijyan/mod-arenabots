@@ -1445,6 +1445,7 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
     bool anyCcd = false;
     bool closerArmed = false;
     bool kickArmed = false;
+    bool anyCasting = false;
     for (UnitTrack const& enemy : view.truth->OpponentsOf(state.team))
     {
         if (!enemy.alive)
@@ -1452,6 +1453,7 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
         anyCcd |= enemy.ccd;
         closerArmed |= enemy.closerReadyInSec <= 0.0f;
         kickArmed |= enemy.kickReadyInSec <= 0.0f;
+        anyCasting |= enemy.castingNow;
     }
 
     // The GCD edge alone would re-search every tick while idle (no gcd
@@ -1466,6 +1468,11 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
         || anyCcd != standing.lastAnyCcd
         || closerArmed != standing.lastCloserArmed
         || kickArmed != standing.lastKickArmed
+        // A foe beginning (or ending) a cast/channel is a decision point: an
+        // interrupt is only enumerable while the victim is casting, and a
+        // kick bot that waits out its two-speed cadence lets ticks of a
+        // Penance through. Reacting on the transition kicks the first tick.
+        || anyCasting != standing.lastAnyCasting
         || (standing.neededWindowSec > 0.0f && state.budget.computedMs
             && state.budget.stayWindowSec < standing.neededWindowSec)
         // B16: a button unlocking (cooldown end, Renew expiry,
@@ -1496,6 +1503,7 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
         standing.lastAnyCcd = anyCcd;
         standing.lastCloserArmed = closerArmed;
         standing.lastKickArmed = kickArmed;
+        standing.lastAnyCasting = anyCasting;
     };
 
     // Cheap path: keep the standing order; the executor re-verifies it.

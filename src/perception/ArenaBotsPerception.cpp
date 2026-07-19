@@ -138,12 +138,20 @@ void Perception::Refresh(Map* map, Roster const& /*roster*/)
         track.alive = player->IsAlive();
         track.ccd = player->HasUnitState(UNIT_STATE_LOST_CONTROL);
         track.stealthed = player->HasStealthAura();
-        track.castingNow = player->HasUnitState(UNIT_STATE_CASTING)
-            && player->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        // A channel (Penance, Mind Flay, Drain, Mind Sear) lives in
+        // CURRENT_CHANNELED_SPELL, not the generic slot — reading only the
+        // generic slot made every channel invisible to the interrupt gate,
+        // so a "perfect" kick bot never kicked a Penance. Both slots set
+        // UNIT_STATE_CASTING (Unit.cpp), and GetCastTimeRemaining() returns
+        // m_timer — the cast-bar countdown for a hard cast, the channel
+        // countdown for a channel — so one read covers both.
+        Spell* cast = player->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if (!cast)
+            cast = player->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+        track.castingNow = player->HasUnitState(UNIT_STATE_CASTING) && cast;
         if (track.castingNow)
         {
             // Non-const: core GetCastTimeRemaining() is unmarked.
-            Spell* cast = player->GetCurrentSpell(CURRENT_GENERIC_SPELL);
             track.castRemainMs = uint32(std::max(0, cast->GetCastTimeRemaining()));
             // W8/P7: identity, not just existence — the reflect play,
             // landed-only dispels, swap detection and kick-school
