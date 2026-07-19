@@ -869,15 +869,29 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
                 || (spec.mechanicMask & WARD_FORCEABLE);
             bool const forced = foe.answerReadySec <= ANSWER_READY_SEC && answerCovers;
             float const answerFactor = forced ? FORCING_CC_FRAC : 1.0f;
-            terms.ccDenial += marginalCc * ThreatImminence(foe) * answerFactor;
 
-            // R14: which mechanics break on damage (defined here so R18 can
-            // also ask "is this a HARD stun/root" — the same distinction).
+            // R14: which mechanics break on damage — reused by R18 to ask "is
+            // this a HARD stun/root" and to devalue a breakable CC on the
+            // kill target.
             constexpr uint64 BREAKABLE_MECHANICS = (1ULL << MECHANIC_FEAR)
                 | (1ULL << MECHANIC_KNOCKOUT) | (1ULL << MECHANIC_POLYMORPH)
                 | (1ULL << MECHANIC_SAPPED) | (1ULL << MECHANIC_DISORIENTED)
                 | (1ULL << MECHANIC_HORROR);
             bool const hardCC = (spec.mechanicMask & BREAKABLE_MECHANICS) == 0;
+            bool const isFocus = snap.focusFoeIdx >= 0
+                && foe.guid == snap.foes[snap.focusFoeIdx].guid;
+
+            // R18.1b: a BREAKABLE CC on the KILL TARGET is counterproductive —
+            // you break it the instant you damage your own focus, and it
+            // enables no kill — so its ccDenial is suppressed on the focus. A
+            // hard stun (Cheap Shot) wins the opener instead of a Blind you
+            // would immediately break. Off the focus, breakable CC keeps full
+            // value (fear the warrior off the healer — a real peel). This is
+            // why she opened the priest with Blind: at the opener her allies
+            // were not yet in reach, so Cheap Shot's team-enable was thin and
+            // Blind's raw 10s edged it.
+            float const focusBreakPenalty = (!hardCC && isFocus) ? 0.0f : 1.0f;
+            terms.ccDenial += marginalCc * ThreatImminence(foe) * answerFactor * focusBreakPenalty;
 
             // R18.1: team-enabling value. A HARD stun/root on the KILL target
             // is worth the free-damage window it opens — the target held
@@ -889,8 +903,6 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
             // and discounted by the same answerFactor — they trinket out of
             // the window. This is what makes the control rogue open with
             // control instead of a bleed.
-            bool const isFocus = snap.focusFoeIdx >= 0
-                && foe.guid == snap.foes[snap.focusFoeIdx].guid;
             if (hardCC && isFocus)
             {
                 int contactDealers = 1;     // self: a melee stun lands us on the target
