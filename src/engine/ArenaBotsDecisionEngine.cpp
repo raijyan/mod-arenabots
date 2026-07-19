@@ -813,18 +813,27 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
         if ((spec.selfBuff || postureSetup)
             && !bot->IsInCombat() && !bot->HasAura(spec.spellId))
         {
-            // Exclusive-group guard for buffs (aspects share a stack group):
-            // don't credit a buff that would just replace a sibling already
-            // up, or the two oscillate every tick.
+            // Exclusive-group guard for buffs: don't credit a buff that would
+            // just replace a sibling already up, or the two oscillate every
+            // tick (Hawk<->Viper, run-14 metronome). Two independent core
+            // exclusivity mechanisms have to be consulted — the spell_group
+            // stack table AND SpellSpecific (aspects, mage/warlock armors,
+            // presences, seals). Aspects and their per-caster kin are absent
+            // from spell_group, so CheckSpellGroupStackRules alone misses them.
             bool exclusiveConflict = false;
             if (spec.selfBuff)
                 for (auto const& pair : bot->GetOwnedAuras())
-                    if (sSpellMgr->CheckSpellGroupStackRules(spec.info, pair.second->GetSpellInfo())
-                        != SPELL_GROUP_STACK_RULE_DEFAULT)
+                {
+                    SpellInfo const* other = pair.second->GetSpellInfo();
+                    if (sSpellMgr->CheckSpellGroupStackRules(spec.info, other)
+                            != SPELL_GROUP_STACK_RULE_DEFAULT
+                        || spec.info->IsAuraExclusiveBySpecificWith(other)
+                        || spec.info->IsAuraExclusiveBySpecificPerCasterWith(other))
                     {
                         exclusiveConflict = true;
                         break;
                     }
+                }
             if (!exclusiveConflict)
                 terms.utility += SETUP_VALUE_SEC;
         }
@@ -1309,6 +1318,21 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
     {
         if (snap.foeCount >= WorldSnapshot::MAX_UNITS)
             break;
+        // Stealth honesty (no seeing-through-stealth cheat): a stealthed
+        // enemy THIS bot cannot actually detect is invisible to it and must
+        // not enter the foe list at all — otherwise the bot reacts (repositions,
+        // pre-fears, shields) to a unit it has no vision of. CanSeeOrDetect
+        // applies the real detection rules (range, facing, stealth level);
+        // the moment the rogue opens, stealth drops and it becomes a normal
+        // foe. Detection is per-observer, which is why the gate lives here
+        // (bot-specific) and not in the shared PerceptionView. A future
+        // top-tier "cheat" difficulty could bypass this deliberately.
+        if (enemy.stealthed)
+        {
+            Player* seen = ObjectAccessor::FindPlayer(enemy.guid);
+            if (!seen || !bot->CanSeeOrDetect(seen))
+                continue;
+        }
         WorldSnapshot::Foe& foe = snap.foes[snap.foeCount++];
         foe.guid = enemy.guid;
         foe.alive = enemy.alive;
