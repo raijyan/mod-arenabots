@@ -366,7 +366,20 @@ Unchanged shape; now two classes deep, and the rogue adds Gouge as
 the no-Kick fallback whose incap lane makes a WRONG interrupt choice
 cost the Sap budget (the pricing needs R7's calendar).
 
-## R13 — combo points: the gate exists (run-15 Overpower work), the value doesn't
+## R13 — combo points as a resource (per-CP scaling + accrual + efficiency + generation LANDED)
+
+**Landed:** per-CP scaling in Project (Kidney duration, Eviscerate damage),
+CP accrual across plan slots (`foe.comboPoints` marched by the beam), and now
+BOTH halves of CP-as-resource: (1) **finisher efficiency** — a finisher's CC
+value scales by `cp / FINISHER_EFFICIENT_CP`, so the greedy depth-2 beam
+builds CP instead of firing a 1-CP Kidney (the "very short KS" bug); and (2)
+**generation value** — a builder that adds a point on the kill target earns
+`CP_GEN_VALUE_SEC` of stored finisher-progress, so the resourceCost/energy
+term picks the efficient generator (Sub's Hemorrhage over Sinister Strike —
+same point, far less energy). KIT-SIDE remainder (writer, not engine): gate
+Sinister Strike OFF when daggers are equipped — it is the non-dagger fallback
+builder, and a dagger Sub should build with Hemorrhage/Backstab. Historical
+open items below are largely resolved by the above; retained for context:
 
 `DecisionEngine.cpp:328` already skips `needsComboPoints` specs at
 0 CP with the TfB-class IGNORE_AURASTATE lift — no `NO_COMBO_POINTS`
