@@ -485,8 +485,20 @@ on (Backstab NOT_BEHIND from the front → low-CP finisher — **R2**, the
 rear-arc chase), and a **reopen Kidney that still overlaps** Cheap Shot by
 ~1s (the marginal discounts the overlap but the non-overlap tail still beats
 building CP and deferring to a seamless chain — that seamless-chain / CP-as-
-investment value is **R18 Part 2 below**, the chain bonus). Two further
-model gaps stand:
+investment value was **R18 Part 2**, now LANDED (below).
+
+**R18 Part 2 (chain seam) LANDED:** a hard stun landing while the kill target
+still has more than `CHAIN_SEAM_SEC` (~1 GCD) of hard stun left is treated as
+stacking — its CC value is suppressed — so the greedy per-tick choice builds
+combo points until the seam and lands a full Kidney AS Cheap Shot expires
+(the seamless CS→KS chain, not the ~1s overlap). Only the CC-value is gated,
+so a mage's Deep Freeze — whose worth is shatter DAMAGE on a held target —
+still fires on its kill term; the intended shatter overlap is untouched.
+`foe.ccSec` supplies the current hard-stun remaining, so still no R7 needed.
+The DECISION-FORCING bonus proper (the CS→KS trinket trap is worth *more*
+than its lockdown seconds because it forces a trinket call) is the layer on
+top and ties to the DR calendar (R7) — not yet built. One further model gap
+stands:
 
 1. **Silence value must be contextual, not flat.** Garrote's silence is
    ~0 against a non-caster (a warrior) and against a caster with no
@@ -495,27 +507,12 @@ model gaps stand:
    track already carries `powerType` (P4) and `castingNow`/`castSpellId`
    (P7) — enough to gate silence value to "a mana target actively
    casting something worth stopping."
-2. **The stun CHAIN is worth more than the sum of its stuns — it forces
-   a trinket decision under time pressure.** Cheap Shot → Kidney
-   is not two stuns, it is a DR/trinket trap: the opponent must decide
-   mid-Cheap-Shot whether to trinket the 4s now or gamble on saving it
-   for the Kidney, and forcing that call wrong (trinket burned on the
-   CS then eat a full Kidney, or sit the CS and get chained) is often
-   the game. So a stun opener that sets up a follow-up stun on the same
-   target is worth strictly more than a lone stun of equal duration —
-   the value model should add a bonus when a stun is the FIRST link of a
-   plannable chain (a second stun off cooldown / enough combo points to
-   Kidney), i.e. value the *decision it forces*, not just the lockdown
-   seconds. This is also why it must be the OPENER: the trap only exists
-   before the opponent has spent their trinket. Ties into the DR
-   calendar (R7 / H9) — the chain's worth depends on the target's stun
-   DR being fresh.
 
-With Part 1 landed, Cheap Shot is now the default control opener by value;
-the two remainders sharpen it (Garrote stops out-valuing it vs a non-caster,
-and the CS→KS trap gets its true worth). The comp-dependent opener nuance
-the guide gives Garrote (RMP silence-DR economy, saving opener-stun DR for a
-scripted Dance) is the team-brain layer on top (R7).
+Also landed alongside R18.1b: a breakable CC on the focus is no longer flatly
+zeroed — if the focus is CASTING, Blind keeps its value as an emergency
+interrupt (Mike's exception). The "only when no other interrupt is left" and
+the coordinated-swap read (trinket-on-healer → swap → Blind the healer while
+you burst the partner) are the interrupt-economy / team-brain layer (R7).
 
 ## R19 (remainder) — stealth opener timer landed; cover-aware stand-off open
 
