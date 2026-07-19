@@ -311,11 +311,20 @@ layer can apply items to weapons. Consequences: the healing-debuff
 war never starts (W5/H6's healDenial term has nothing to price), the
 70% snare doesn't exist, and Shiv is a dead global (the kit gates it
 behind the snare scan so it only fires where Crippling would matter —
-expect `snared`/`not-fleeing` holds all match). Interim: the drill
-harness should pre-apply poisons at spawn (same curation class as
-Conscript's ranged weapon); engine-side wants an item-use action lane
-(shared with R5's trinket press) plus the §2 matchup selection
-(Mind-Numbing vs double-caster) as pre-match logic.
+expect `snared`/`not-fleeing` holds all match).
+
+**Harness half LANDED (2026-07-19):** `BrainMgr::CurateRoguePoisons` applies the
+PvP control set at warmup adopt — **Wound (MH, rank-by-level) + Crippling (OH)** —
+overriding the playerbots' PvE set (Instant MH + Deadly OH). It casts the poison
+spell with the weapon as item target (core temp-enchant path, no hardcoded enchant
+ids), while playerbots are suspended so it sticks. So drills now have the right
+poisons; Shiv/Crippling snare and the Wound healing-debuff are live to test.
+**Still open (engine-side):** the model has no *reasoning* about poisons — no
+healDenial term to price Wound (W5/H6), no snare value driving Shiv, and no §2
+matchup selection. Plus the **higher-difficulty Mind-numbing cheat** (apply MN vs
+casters with no real dagger-swap — a bot isn't bound by "do they have a 2nd OH")
+is a future difficulty knob on the same curation hook. Engine-side still wants a
+real item-use action lane (shared with R5's trinket press) for in-combat reapply.
 
 ## R9 — stealth-aware movement
 
@@ -454,7 +463,16 @@ so a breakable CC — Blind/fear/sap — earns none (hitting it breaks it), and
 discounted by the P12 answerFactor. This is what makes Cheap Shot the
 control opener instead of a bleed, and it sidesteps the R2 rear-arc storm
 for openers (Cheap Shot needs no positional). The per-dealer weight is the
-open tuning knob. Two model gaps still stand:
+open tuning knob.
+
+**R18.1a (marginal lockdown) LANDED:** CC is now priced by `max(0, ccSec −
+foe.ccSec)` — the marginal lockdown beyond the CC already on the target — on
+both the defensive ccDenial and the team-enable, so the chain self-sequences
+(Kidney ~0 during Cheap Shot, full value as it expires) and re-CCing a held
+target adds nothing. It reused the beam's already-marched `foe.ccSec`, so no
+R7 read was needed; the one open refinement is per-CC-type granularity (a
+hard stun over a breakable fear is under-credited by the lumped clock —
+R7's job). Two further model gaps stand:
 
 1. **Silence value must be contextual, not flat.** Garrote's silence is
    ~0 against a non-caster (a warrior) and against a caster with no
@@ -496,6 +514,210 @@ while it waits (a pillar-shadowed hold would be safer still), and the opener
 cost is Cheap Shot's flat 60 rather than the cheapest known opener from the
 book. Both are refinements, not blockers.
 
+## R20 — the reactive-dodge window is projectile-only; instant-dodge is a dead client artifact
+
+Verified by a core read (Mike asked which classic clutch vanishes survive
+server-authority here — they varied by client version). The whole answer
+turns on one gate at `Spell.cpp:3955`: a spell gets a server-side in-flight
+window **only if `SpellInfo::Speed > 0`** (a travel-time missile). Instants
+resolve atomically in the cast tick. So:
+
+**REAL and reproducible here — Vanish/Cloak vs a missile in flight.** For
+`Speed > 0` casts the hit result is re-evaluated at IMPACT, not locked at
+cast:
+- Vanish's `EFFECT_2 = SPELL_EFFECT_SANCTUARY` stamps `m_lastSanctuaryTime`
+  (`SpellEffects.cpp:4097`); `Spell.cpp:2599-2602` then absorbs an in-flight
+  hostile missile launched before that stamp — the core comment literally
+  reads *"Vanish dodging a Frostbolt in flight."* It also interrupts any
+  spell being cast **at** the rogue (`SpellEffects.cpp:4066-4092`).
+- Cloak's school immunity re-checks at `Spell.cpp:2985` → `SPELL_MISS_IMMUNE`
+  on the in-flight missile; evade/non-attackable re-check at `:3035`.
+- So "Vanish/Cloak an incoming Aimed Shot / Chaos Bolt / Frostbolt (esp.
+  mid-shatter)" is a **legitimate** clutch the bot has the flight time to
+  land. This is the reactive twin of R6's predictive pre-empt: R6 spends
+  *before* the button; R20 spends *during the flight*.
+
+**DEAD here — do NOT design any of these (they were client-prediction /
+latency artifacts):**
+- Vanish/Cloak an **instant** (Death Coil, Blind, Counterspell/Kick, HoJ,
+  most stuns): `Speed == 0` → immediate path, both impact re-checks are
+  Speed-gated and skipped, effect lands the same tick as the cast. Zero
+  reactive window. Only *prediction* beats them (Vanish must already have
+  resolved — the 400ms post-Sanctuary absorb at `Spell.cpp:2605` rewards a
+  pre-emptive Vanish, not a reactive one). "Vanish the Blind you saw cast"
+  is impossible on this core — **and note this is NOT a latency argument
+  a server-side bot could sidestep.** An instant resolves *inline inside
+  the caster's `Spell::prepare()` call stack*: `Spell.cpp:3676-3677`
+  (`if (!m_casttime …) cast(true);`) drives `PREPARING → effect applied →
+  FINISHED` with no yield. `SetCurrentCastedSpell` populates
+  `m_currentSpells` in `PREPARING` at `:3651`, but 25 straight-line
+  statements later it is FINISHED — no other unit's AI runs in that gap,
+  so a bot's `UpdateAI` never observes a pending instant; it sees only the
+  already-applied end state. There is also no server-side spell queue
+  (no `m_pendingSpell`/`QueueSpell` anywhere in `src/server/game/`) and
+  `UpdateSessions` runs before `MapMgr::Update` (`World.cpp:1204` <
+  `:1231`), so a player's instant is fully resolved before any bot AI ticks.
+  The window is closed by construction, for humans and bots alike.
+- **Shadowstep-beats-Blink:** both instant, each teleport commits atomically
+  via `NearTeleportTo` in its own tick (`SpellEffects.cpp:4719-4732`); ticks
+  serialise, so there is no "land before the mage." Gone.
+- Note for the defensive lane: **Vanish removes only roots + snares**
+  (`spell_rogue.cpp` 18461 purge), NOT DoTs or fear — so Vanish is not a
+  scream answer either (confirms R6.a's Cloak/step-out ladder).
+
+### R20.a — the target/range dimension: deny the CheckCast, don't dodge the effect
+
+From a Woundman-vs-Reckful rogue-mirror tape (Mike): Woundman "vanishes a Cheap
+Shot" and Sprints out into stealth while Reckful spams Fan of Knives just out of
+range. It looks like a counterexample to "instants can't be dodged" — it is not,
+and pulling it apart gives us a real primitive our core CAN reproduce.
+
+Cheap Shot never reached its inline resolution: a melee instant still has to pass
+`Spell::CheckCast(true)`, which `prepare()` runs at `Spell.cpp:3516` **before** it
+calculates cast time and long before the inline `cast(true)` (`:3676`). On failure
+it `finish(false)`s and returns at `:3534` — no effect. `CheckCast` includes
+`CheckRange` (`Spell.cpp:6027` → `SPELL_FAILED_OUT_OF_RANGE`, `:7136`) and target
+validity (visible/attackable). So Woundman didn't nullify the stun packet — he
+**made himself an illegal target for it**: Vanish drops him to stealth/untargetable
+(and its Sanctuary interrupts spells being cast *at* him, `SpellEffects.cpp:4066`),
+and Sprint displaces him out of melee range. Cheap Shot fails `CheckCast`, not its
+damage roll.
+
+Two consequences for us:
+1. **On our core this is a PRE-EMPT, not a reaction** — same rule as the rest of
+   R20. Woundman's Vanish/Sprint must resolve *before* the attacker's
+   `prepare()→CheckCast` runs; then the opener fizzles on target/range. The retail
+   tape only *looks* reactive because latency let his late Vanish still beat the
+   late-arriving Cheap Shot on the server tick (the exact seam that is ~0 here) —
+   he even names it: "how far movement speed placed him when the server tick
+   registered the event." Post-resolution there is still no undo.
+2. **The GOAL is fully reproducible, latency-free** — deny the opener + kite the
+   follow-up. The "sits in stealth while Fan of Knives whiffs" half needs no
+   latency at all: once stealthed and Sprinting, the short-range follow-up fails
+   `CheckRange` on authoritative position. This is a genuine doctrine primitive:
+   **Vanish+Sprint as a contact/range break that denies a melee follow-up** — you
+   don't dodge the effect, you stop being a legal target when it validates. It
+   generalises past the rogue to anything that drops targetability or displaces
+   (Blink, Ice Block target-drop, Displacer, LoS breaks): a targeted/melee instant
+   dies at `CheckCast` if the target is gone/out-of-range/unseen when it fires.
+
+Kit/engine consequence: the pre-empt lane (R6/R7) should treat Vanish+Sprint (and
+LoS/displacement generally) as an *opener-denial* answer, priced by the opener it
+voids (a denied Cheap Shot = the whole CS→KS lockdown, R18.1, never starts), not
+just as a survival cooldown. Perception needs "enemy is a stealthed rogue whose
+opener is imminent / a melee is winding up" — the same R7 intent signal the Blind
+pre-empt wants.
+
+**What's missing to USE the projectile half:** perception has no "hostile
+missile in flight aimed at me/ally" signal. The reactive dodge needs the view
+to expose in-flight hostile missiles (caster, target, spellId, impact-at-ms —
+the data exists in `Spell::m_delayMoment`/`timeDelay`) plus a defensive lane
+that spends Vanish/Cloak when a high-value missile will land on a low-ttd
+self before a cheaper answer can.
+
+**The instant half is NOT forbidden — it is built differently (this is a
+difficulty-scaling system; superhuman is the product, "turned up to 11").**
+You cannot *react* to an instant (the effect is applied inline before any bot
+AI runs, above), but you can *pre-empt* it, and that is exactly how you get a
+tunable "vanish 1-in-N Blinds / Neilyo read":
+- **Privileged intent** — the bot is server-side and cheating by design, so
+  it can KNOW the Blind is coming: vs a bot opponent, read the enemy AI's
+  intended cast directly; vs a human, predict from the R7 CC calendar (Blind
+  off CD + setup pattern). Either feeds a "Blind imminent on me" signal.
+- **Probability gate = the difficulty knob.** `roll_chance_i(vanishBlindPct)`
+  decides whether to pre-emptively Vanish this time so it resolves BEFORE the
+  Blind (the 400ms post-Sanctuary absorb, `Spell.cpp:2605`, rewards exactly
+  this). `10` = a once-in-ten god read; `90` = oppressive; `0` = doesn't know
+  the tech. Same mechanism spans the whole difficulty range.
+
+**Universal difficulty primitive (all three lanes):** perfect information +
+a tunable probability of acting on it. Projectile dodges, cast-interrupts,
+and instant pre-empts each get their own `pct` knob for "how often the bot
+pulls the god-tier play." The reactive/predictive split is only an
+*implementation-path* distinction (reactive lane for projectiles/casts;
+throttled pre-empt lane for instants), never a cap on what the bot may do.
+
+## R21 — DoT value flips sign on intent (Rupture in the mirror): anti-restealth vs breaks-my-own-CC
+
+Surfaced from rogue-mirror doctrine (Mike): the SAME bleed is +value or −value
+depending on what YOU plan to do next — a dependency the value model has no term
+for.
+
+**LIVE-CONFIRMED (2026-07-19, Mike, on-server test):** a landing hostile damage
+tick breaks stealth. A level-53 elite's poison popped a *fresh* Vanish on its
+**first landing tick**, with NO grace — the 3s damage-immunity is a 4.0.1 (Cata)
+addition, correctly absent on our 3.3.5a core. Two facts fell out of the same
+test: (1) the break is per-*landed* tick — a resisted tick (that 53 vs a 60 misses
+often) does not break stealth, but in even-level arena every tick lands; (2) a DoT
+does **not** hold you in combat — Mike dropped combat between ticks with 20s of
+poison left and re-stealthed via the Stealth *button* (out-of-combat), so
+"Rupture keeps them in combat" is wrong — the button is usable between ticks, but
+a subsequent landing tick breaks that re-stealth too.
+
+*Mechanism correction (two prior static reads were BOTH wrong — trust the live
+test, not the grep):* stealth does NOT break via interrupt flags — the stealth
+auras (1784 = `0x23C04`, 11327 = `0x3C04`) do not carry `TAKE_DAMAGE`. The real
+break is `Spell.cpp:3105` — `RemoveAurasByType(SPELL_AURA_MOD_STEALTH)` on any
+hostile non-positive hit; a landing DoT tick empirically routes through this too
+(the `!m_triggeredByAuraSpell` guard there did NOT exempt the poison, contrary to
+my earlier read — likely the creature poison is a periodic-*trigger*-spell whose
+per-tick hit is a normal spell hit). The exact tick routing is empirically
+settled, not fully traced; the in-game result is authority.
+
+- **Rupture ON the enemy = deny their restealth.** A ticking bleed strips their
+  Stealth/Vanish on the next tick — the exact rule our own `VanishUsable`
+  respects (`"dotted" → hold`). Against an enemy stealther this is high value:
+  the DoT is worth the *reset it denies*, not its own damage. (This is the
+  mirror-image of the enemy denying OUR restealth — R6's offensive-Vanish plan.)
+- **Rupture OFF = so I can Blind/Sap.** My own bleed tick **breaks my own
+  breakable-CC** (a landing damage tick breaks Blind/Sap, the same rule R14
+  embargoes). I cannot CC a target I am bleeding. So if the plan is Blind/Sap,
+  Rupture must be absent *first* — a pre-emptive don't-apply, earlier in the
+  timeline than R14's don't-hit-a-CC'd-target embargo.
+
+So Rupture's sign is a function of the *planned* CC window (R7 calendar): suppress
+it when a Blind/Sap is scheduled on that target, favour it when the job is
+restealth-denial. Reverses the kit's Rupture **exclusion** — the inventory note
+said it "returns with an enemy-stealther drill," and this is that trigger: when a
+rogue-mirror drill exists, Rupture becomes a *conditional* DECL (dark unless the
+foe is a stealther AND no self-CC is planned on it), not a permanent exclusion.
+Needs: (a) an anti-restealth value term (DoT on an enemy-stealther priced by the
+reset denied), (b) R7 must expose "I have a Blind/Sap planned on this target" so
+the same term goes negative, (c) R11's class-id on tracks (only a stealther makes
+the anti-restealth value real). No kit change today (no mirror drill); captured so
+the exclusion is not read as final.
+
+## R22 — the offensive between-DoT-ticks Vanish-reopener needs a tick clock + pre-spent-energy reservation
+
+Also mirror doctrine (Mike), **LIVE-CONFIRMED 2026-07-19**: while dotted you can
+still Vanish → restealth → Cheap Shot **in the gap between two DoT ticks** (ticks
+~2-3s apart; the next *landing* tick strips the restealth — break path
+`Spell.cpp:3105`, no 3s grace on 3.3.5a) — **but only if the opener's energy is
+already pooled when you Vanish.** Vanish with <60 energy = you restealth and the
+next tick breaks it before Cheap Shot comes online: the reset is wasted. This is
+a real, high-skill play our model cannot express on two counts:
+
+1. **No incoming-periodic-tick clock on self.** The window is "time to next
+   inbound DoT tick ≥ Vanish + Cheap-Shot execution." Nothing tracks *when* the
+   next tick of an aura on self lands (the data is in the `AuraEffect` periodic
+   timer). Needed for the timing gate — and it is the same clock R20.a's
+   range-break and the defensive Vanish want.
+2. **Energy must be RESERVED before the enabler is spent.** R16's reserve term
+   guards live power for Kick/Gouge; this is stricter — the reopener energy must
+   be pooled *at Vanish time*, i.e. a precondition on spending Vanish itself, not
+   on the follow-up. "Don't Vanish-for-reopener unless CheapShot is affordable
+   the instant I restealth."
+
+Current `VanishUsable` refuses Vanish while `SPELL_AURA_PERIODIC_DAMAGE` is
+present (`"dotted"`) — **correct and now live-validated** for the *defensive*
+Vanish (a standing DoT's next landing tick eats a panic restealth) but it
+blanket-blocks this *offensive* between-ticks reopener.
+The split: defensive Vanish holds while dotted; offensive Vanish fires while
+dotted IFF (between-ticks gap ≥ open time) AND (opener energy pooled). This is an
+R6 scheduled multi-step play (Vanish→restealth→open) with an R16-plus energy
+precondition and a new tick-clock perception input. Gated hard — a mistimed
+reopener burns a 3-min Vanish for nothing.
+
 ---
 
 ## Suggested triage (my read; Mike decides)
@@ -515,8 +737,20 @@ book. Both are refinements, not blockers.
   tracks), R8-interim (harness pre-applies poisons).
 - **Tier 3 — with drills running:** R4 verifications, R2.2-2.3
   (slide-behind + facing-priced contact), R3.2-3.3, R12.
-- **Tier 4 — the schedulers:** R6 (window scheduler — design driver),
-  R7 (CC calendar, shared with hunter H9), R5 proper (item lane).
+- **Tier 4 — the schedulers & perception:** R6 (window scheduler —
+  design driver), R7 (CC calendar, shared with hunter H9), R5 proper
+  (item lane), R20 (in-flight-missile perception → reactive Vanish/Cloak
+  dodge; plus the throttled instant pre-empt — "vanish 1-in-N Blinds" —
+  as a difficulty knob, built on R7 intent + a `pct` gate, NOT a reaction).
+  R20 also carries the *universal difficulty primitive*: privileged info +
+  a tunable act-on-it probability, one `pct` knob per god-tier play.
+- **Tier 5 — the rogue mirror (needs an enemy-stealther drill first):**
+  R20.a (Vanish+Sprint opener-denial, priced by the opener voided),
+  R21 (Rupture sign-flip: anti-restealth vs breaks-my-own-CC — un-excludes
+  Rupture conditionally, on R7 + R11), R22 (offensive between-DoT-ticks
+  Vanish-reopener: tick-clock perception + pre-spent-energy reservation,
+  on R6 + R16). All three want the incoming-periodic-tick clock on self,
+  and none are validatable until a rogue-vs-rogue drill exists.
 - Opportunistic: R9, R10, and the `MAX_ENABLES`=4 cap (five specs want
   the stealth enabler edge — CS/Garrote/Ambush/Sap/Premeditation — so
   Premed, last in decl order, silently gets none; harmless today).
