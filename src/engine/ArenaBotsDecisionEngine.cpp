@@ -910,7 +910,17 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
             bool const chainDefer = hardCC && isFocus && existingHardHold > CHAIN_SEAM_SEC;
 
             float const ccValueMult = (breakableFocusWaste || chainDefer) ? 0.0f : 1.0f;
-            terms.ccDenial += marginalCc * ThreatImminence(foe) * answerFactor * ccValueMult;
+
+            // R13.x: a FINISHER (Kidney) spent at low CP wastes its potential —
+            // scale its CC value by combo-point efficiency so the greedy per-
+            // tick choice builds CP first (the depth-2 beam can't plan the
+            // full build-to-5 sequence itself). Non-finishers (Cheap Shot) are
+            // untouched (cpEff = 1); the stun-chain then reads Cheap Shot open,
+            // build, Kidney at high CP as the opener expires.
+            float const cpEff = spec.needsComboPoints
+                ? std::min(1.0f, float(foe.comboPoints) / FINISHER_EFFICIENT_CP)
+                : 1.0f;
+            terms.ccDenial += marginalCc * ThreatImminence(foe) * answerFactor * ccValueMult * cpEff;
 
             // R18.1: team-enabling value. A HARD stun/root on the KILL target
             // is worth the free-damage window it opens — the target held
@@ -939,7 +949,7 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
                         ++contactDealers;
                 }
                 terms.ccDenial += marginalCc * KILL_ENABLE_PER_DEALER_SEC
-                    * float(contactDealers) * answerFactor;
+                    * float(contactDealers) * answerFactor * cpEff;
             }
 
             // H2: a shooter with sight inside his reach is dealing, so

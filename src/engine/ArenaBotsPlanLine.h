@@ -217,6 +217,15 @@ constexpr float CC_ALLY_IDLE_SEC = 0.5f;    // an ally CC'd longer than this can
 // overlapping. ~1 GCD, so the follow-up queues just as the first stun ends.
 constexpr float CHAIN_SEAM_SEC = 1.0f;
 
+// R13.x: combo-point EFFICIENCY. The beam is depth-2/3, so it can only plan
+// [one-builder > finisher] and never "build to 5 CP then finish" — a 1-CP
+// Kidney's immediate value then beats a bare builder and she wastes a ~20s-
+// cooldown stun on a ~1s duration. Scale a finisher's CC value by
+// cp / FINISHER_EFFICIENT_CP so the greedy per-tick choice BUILDS combo
+// points until high CP, then finishes at (near) full value. Non-finishers
+// (Cheap Shot generates CP, it doesn't need them) are untouched.
+constexpr float FINISHER_EFFICIENT_CP = 5.0f;
+
 // resourceCost: spend x scarcity (hinged on the pool fraction left).
 constexpr float RESOURCE_SCARCITY_WEIGHT = 2.0f;
 
