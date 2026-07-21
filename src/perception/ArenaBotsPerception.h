@@ -19,6 +19,7 @@
  */
 
 #include "ArenaBotsDirectives.h"
+#include "ArenaBotsVisibleView.h"
 #include "ObjectGuid.h"
 #include "Position.h"
 #include "SharedDefines.h"
@@ -61,6 +62,7 @@ struct UnitTrack
     std::string name;
     TeamId team = TEAM_NEUTRAL;
     Position pos;
+    float facing = 0.0f;        // orientation (radians) — the rear-arc game reads it
     float vx = 0.0f;            // yards/sec, measured across brain ticks
     float vy = 0.0f;
     float runSpeed = 7.0f;
@@ -166,6 +168,11 @@ public:
     [[nodiscard]] std::span<UnitTrack const> OpponentsOf(TeamId team) const;
     [[nodiscard]] UnitTrack const* Track(ObjectGuid guid) const;
 
+    // L0: this bot's per-observer view — what it can actually see, with
+    // LoS/distance/detection resolved once at refresh. Null for a guid
+    // outside the roster (only roster bots get views built).
+    [[nodiscard]] VisibleView const* ViewFor(ObjectGuid bot) const;
+
     // vmap sight ray between two eye-height points.
     [[nodiscard]] bool RayLoS(Position const& a, Position const& b) const;
 
@@ -186,6 +193,9 @@ private:
     {
         Position pos;
         uint32 timeMs = 0;
+        // Smoothed velocity carried across ticks (the EMA state).
+        float vx = 0.0f;
+        float vy = 0.0f;
     };
 
     struct HealthPoint
@@ -194,7 +204,13 @@ private:
         uint64 health = 0;
     };
 
+    // L0 view build (defined in ArenaBotsVisibleView.cpp): runs after the
+    // track table is complete, one view per roster bot. `players` is the
+    // within-tick Player* set matching the tracks — never stored.
+    void BuildViews(Roster const& roster, std::vector<Player*> const& players);
+
     std::vector<UnitTrack> _teams[2];
+    std::unordered_map<ObjectGuid, VisibleView> _views;
     std::unordered_map<ObjectGuid, History> _history;
     std::unordered_map<ObjectGuid, std::deque<HealthPoint>> _healthHist;
     CoverMap const* _cover = nullptr;

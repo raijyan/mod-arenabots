@@ -1844,25 +1844,21 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
         }
     }
 
-    for (UnitTrack const& enemy : truth.OpponentsOf(state.team))
+    // L0: foes come off this bot's VisibleView — the honest-stealth boundary
+    // (a unit the bot cannot CanSeeOrDetect never enters the view, so it can
+    // never enter the foe list) plus LoS/distance/arc resolved once at
+    // refresh, replacing the per-foe ad-hoc queries this loop used to fire.
+    static VisibleView const emptyView;
+    VisibleView const* vview = truth.ViewFor(bot->GetGUID());
+    if (!vview)
+        vview = &emptyView;
+    for (VisibleUnit const& vu : vview->units)
     {
+        if (!vu.hostile)
+            continue;
         if (snap.foeCount >= WorldSnapshot::MAX_UNITS)
             break;
-        // Stealth honesty (no seeing-through-stealth cheat): a stealthed
-        // enemy THIS bot cannot actually detect is invisible to it and must
-        // not enter the foe list at all — otherwise the bot reacts (repositions,
-        // pre-fears, shields) to a unit it has no vision of. CanSeeOrDetect
-        // applies the real detection rules (range, facing, stealth level);
-        // the moment the rogue opens, stealth drops and it becomes a normal
-        // foe. Detection is per-observer, which is why the gate lives here
-        // (bot-specific) and not in the shared PerceptionView. A future
-        // top-tier "cheat" difficulty could bypass this deliberately.
-        if (enemy.stealthed)
-        {
-            Player* seen = ObjectAccessor::FindPlayer(enemy.guid);
-            if (!seen || !bot->CanSeeOrDetect(seen))
-                continue;
-        }
+        UnitTrack const& enemy = *vu.track;
         WorldSnapshot::Foe& foe = snap.foes[snap.foeCount++];
         foe.guid = enemy.guid;
         foe.alive = enemy.alive;
@@ -1872,7 +1868,7 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
         foe.canHeal = enemy.canHeal;    // lock-then-burst: heal-back discount
         foe.runSpeed = enemy.runSpeed;
         foe.reachYd = enemy.reachYd;
-        foe.distToSelf = bot->GetExactDist2d(&enemy.pos);
+        foe.distToSelf = vu.distToMe;
         foe.ccSec = float(enemy.ccdRemainingMs) / 1000.0f;
         foe.ccBreakable = enemy.ccdBreakable;
         foe.comboPoints = bot->GetComboPoints(enemy.guid);   // R13: live CP on this foe
@@ -1891,14 +1887,15 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
         foe.castRemainSec = float(enemy.castRemainMs) / 1000.0f;
         foe.castSpellId = enemy.castSpellId;
         foe.castChanneled = enemy.castChanneled;
-        foe.losToSelf = truth.RayLoS(bot->GetPosition(), enemy.pos);
+        foe.losToSelf = vu.losToMe;
+        // R3.1: the bot is in the foe's frontal arc iff the foe faces it —
+        // the same M_PI arc the core's positional gate uses, now resolved
+        // once at view build.
+        foe.selfInArc = vu.inTheirFrontArc;
         if (Player* foePlayer = ObjectAccessor::FindPlayer(enemy.guid))
         {
             foe.hp = float(foePlayer->GetHealth());
             foe.maxHp = float(foePlayer->GetMaxHealth());
-            // R3.1: the bot is in the foe's frontal arc iff the foe faces it
-            // — the same M_PI arc the core's positional gate uses.
-            foe.selfInArc = foePlayer->HasInArc(float(M_PI), bot);
         }
         else
         {

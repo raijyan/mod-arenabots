@@ -52,6 +52,11 @@ struct BotTickRecord
     float farthestEnemyDist = -1.0f;
     uint32 enemiesWithLoS = 0;
     uint32 enemiesTotal = 0;
+    // L0 audit: hostile units in this bot's VisibleView — the HONEST count
+    // the snapshot actually plans against. enemiesTotal reads the shared
+    // truth table, so visFoes < enemiesTotal is the stealth gate working
+    // (e.g. priest at 120y from an undetected rogue: enemies=1, visFoes=0).
+    uint32 visFoes = 0;
 
     // The death clock: hp% and net-dps-derived time-to-die (ttd capped in
     // the writer — 3600 means "not dying").

@@ -170,6 +170,22 @@ struct PlanTelemetry
     uint32 ageTicks = 0;
 };
 
+// L1/L2 EQS — the last positioning commit, surfaced for the fight log (one
+// EQS event per commit: the brain logs when `fresh` and clears it). The
+// drill loop reads WHERE she committed and WHY the score chose it.
+struct EqsNote
+{
+    bool fresh = false;
+    char mode = '?';        // 'H' hold / 'C' close
+    float x = 0.0f;
+    float y = 0.0f;
+    float bearingDeg = 0.0f;
+    float score = 0.0f;
+    float exposure = 0.0f;  // the exposure term of the winning candidate
+    bool novelPath = false; // novelty penalty was live (a new-sequence commit)
+    uint8 candidates = 0;   // valid candidates the sample drew from
+};
+
 struct BotState
 {
     Directive directive;
@@ -180,6 +196,7 @@ struct BotState
     MoveBudget budget;
     CastBid castBid;
     PlanTelemetry plan;
+    EqsNote eqs;
 };
 
 using Roster = std::unordered_map<ObjectGuid, BotState>;

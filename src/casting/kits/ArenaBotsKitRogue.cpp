@@ -872,7 +872,8 @@ namespace
     // escape) need ally-lane targeting and the rescue trigger — R9/R11.
     // Zero energy: never wrong on cost, so the only policy is "actually
     // out of reach".
-    char const* ShadowstepUsable(KitContext const& ctx)
+    // TEST-1: [[maybe_unused]] while the Shadowstep rows are gated off.
+    [[maybe_unused]] char const* ShadowstepUsable(KitContext const& ctx)
     {
         ObjectGuid const focus = HostileFocusGuid(ctx);
         if (!focus)
@@ -1116,7 +1117,10 @@ namespace
         { "Ambush",             SPELL_AMBUSH_R1,            &AmbushUsable,         &HostileFocusTarget,  0 },
         { "TricksOfTheTrade",   SPELL_TRICKS_OF_THE_TRADE,  &TricksUsable,         &TricksTarget,        0 },
         { "ShadowDance",        SPELL_SHADOW_DANCE,         &ShadowDanceUsable,    &SelfTarget,          0 },
-        { "Shadowstep",         SPELL_SHADOWSTEP,           &ShadowstepUsable,     &HostileFocusTarget,  0 },
+        // TEST-1 (opening movement): Shadowstep gated OFF so the drill
+        // exercises the foot approach and Sap timing, not the teleport.
+        // Restore both this row and the DECL row below when Test 1 is green.
+        // { "Shadowstep",         SPELL_SHADOWSTEP,           &ShadowstepUsable,     &HostileFocusTarget,  0 },
         { "KidneyShot",         SPELL_KIDNEY_SHOT_R1,       &KidneyShotUsable,     &HostileFocusTarget,  0 },
         { "SliceAndDice",       SPELL_SLICE_AND_DICE_R1,    &SliceAndDiceUsable,   &SelfTarget,          0 },
         { "Eviscerate",         SPELL_EVISCERATE_R1,        &EviscerateUsable,     &HostileFocusTarget,  0 },
@@ -1161,7 +1165,8 @@ namespace
         { "Blind",              SPELL_BLIND,                ROLE_CC | ROLE_PEEL,              0 },
         { "Dismantle",          SPELL_DISMANTLE,            ROLE_PEEL | ROLE_SURVIVAL,        0 },
         { "ShadowDance",        SPELL_SHADOW_DANCE,         ROLE_BURST | ROLE_SETUP,          0 },
-        { "Shadowstep",         SPELL_SHADOWSTEP,           ROLE_MOBILITY | ROLE_SETUP,       0 },
+        // TEST-1: Shadowstep DECL gated OFF (see the kit-entry row above).
+        // { "Shadowstep",         SPELL_SHADOWSTEP,           ROLE_MOBILITY | ROLE_SETUP,       0 },
         { "Premeditation",      SPELL_PREMEDITATION,        ROLE_SETUP | ROLE_RESOURCE,       0 },
         { "TricksOfTheTrade",   SPELL_TRICKS_OF_THE_TRADE,  ROLE_SETUP,                       0 },
         { "Shiv",               SPELL_SHIV,                 ROLE_SUSTAIN | ROLE_PEEL,         0 },

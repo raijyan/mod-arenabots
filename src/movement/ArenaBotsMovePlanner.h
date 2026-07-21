@@ -47,7 +47,7 @@ public:
     [[nodiscard]] MoveOrder Plan(Player* bot, BotState& state, PerceptionView const& view);
 
 private:
-    MoveOrder PlanChase(Player* bot, BotState const& state, Perception const& truth);
+    MoveOrder PlanChase(Player* bot, BotState& state, Perception const& truth);
     MoveOrder PlanHide(Player* bot, BotState& state, Perception const& truth);
     MoveOrder PlanKeepAway(Player* bot, Position const& threat);
 
@@ -68,6 +68,23 @@ private:
     // B9: chasers holding at melee reach (hysteresis between the hold and
     // resume radii so the boundary doesn't flap).
     std::unordered_set<ObjectGuid> _meleeHold;
+
+    // Stealth-opener hold latch (drills 8/9, human priest): the hold-vs-
+    // close decision races the shield/energy clock against TimeToClose of
+    // a MOVING target — a human's strafing jitters the close-time across a
+    // single threshold every tick, and each flip re-rolled the EQS (the
+    // corner "glitch dance"). Two defences: entering a hold needs the
+    // window clearly closed (+hysteresis margin), and a flipped posture
+    // DWELLS — it cannot flip again for STEALTH_POSTURE_DWELL_MS, because
+    // a jinking human spikes the TimeToClose estimate by >1s tick-to-tick
+    // and no threshold band beats an unbounded estimator spike.
+    struct StealthHoldState
+    {
+        bool holding = false;
+        uint32 flipMs = 0;
+    };
+    std::unordered_map<ObjectGuid, StealthHoldState> _stealthHold;
+    bool LatchStealthHold(ObjectGuid guid, bool want);
 
     // Last ordered destination per HIDE bot (previous tick at worst) — the
     // INTERCEPT chase style camps its focus target's intended hide point,

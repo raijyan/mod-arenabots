@@ -5,6 +5,7 @@
 #include "ArenaBotsMovePlanner.h"
 
 #include "ArenaBotsCoverData.h"
+#include "ArenaBotsEqs.h"
 #include "ArenaBotsKinematics.h"
 #include "ArenaBotsScoreUnits.h"
 #include "Log.h"
@@ -102,6 +103,14 @@ constexpr float SAP_CAST_RANGE = 9.0f;
 constexpr float SAP_TRIGGER_SEC = 12.0f;
 constexpr float ENERGY_REGEN_PER_SEC = 10.0f;
 constexpr float STEALTH_APPROACH_MARGIN_SEC = 0.3f;
+// Hold↔close hysteresis (drill 8): a human target's strafing jitters
+// TimeToClose by ~±0.5s tick-to-tick; the flip band must beat that or the
+// posture flaps (and every flap re-rolls the EQS sample = visible jitter).
+constexpr float STEALTH_HOLD_HYST_SEC = 0.8f;
+// Posture dwell (drill 9): a human's jump-turn spikes the velocity read so
+// the lead-intercept estimate can jump >1s in ONE tick — past any band. A
+// flipped posture locks for this long; a human doesn't un-decide in 100ms.
+constexpr uint32 STEALTH_POSTURE_DWELL_MS = 800;
 
 // H2 — the range band. A ranged auto-fighter's loss condition is a RING,
 // not a hit: inside ~8y (spell min range + hitbox) every shot fails
@@ -424,12 +433,47 @@ MoveOrder MovePlanner::Plan(Player* bot, BotState& state, PerceptionView const& 
     }
 }
 
+// Test 1 (perception-and-opening-movement-design): the stealth opener's
+// hold and approach points come from the EQS — sane-but-random, detection-
+// averse, cover-using — with the legacy radial/straight geometry as the
+// fallback when no valid candidate exists.
+static bool EqsStealthDest(Player* bot, BotState& state, Perception const& truth,
+                           UnitTrack const* target, EqsMode mode, float standoffYd,
+                           Position& dest)
+{
+    EqsQuery q;
+    q.mode = mode;
+    q.objective = target->pos;
+    q.objVx = target->vx;
+    q.objVy = target->vy;
+    q.objFacing = target->facing;
+    q.standoffYd = standoffYd;
+    q.arriveRadius = SAP_CAST_RANGE;
+    return EqsPickDest(bot, truth, truth.ViewFor(bot->GetGUID()), q, dest, state.eqs);
+}
+
+// The debounced stealth-posture latch: `want` may only flip the standing
+// posture after the dwell; inside it the previous decision stands.
+bool MovePlanner::LatchStealthHold(ObjectGuid guid, bool want)
+{
+    uint32 const nowMs = getMSTime();
+    StealthHoldState& hs = _stealthHold[guid];
+    if (want != hs.holding && getMSTimeDiff(hs.flipMs, nowMs) < STEALTH_POSTURE_DWELL_MS)
+        want = hs.holding;
+    if (want != hs.holding)
+    {
+        hs.holding = want;
+        hs.flipMs = nowMs;
+    }
+    return want;
+}
+
 // The chasers — the sim's three hunter brains. DIRECT = yellow (order =
 // blue.pos every tick). INTERCEPT = green (camp blue's intended hiding
 // spot; the brain knows the runner's planned dest — perfect information).
 // LEAD = purple (lead the velocity, the lead shrinking to zero at close
 // range so it actually converges).
-MoveOrder MovePlanner::PlanChase(Player* bot, BotState const& state, Perception const& truth)
+MoveOrder MovePlanner::PlanChase(Player* bot, BotState& state, Perception const& truth)
 {
     UnitTrack const* target = truth.Track(state.directive.focus);
     if (!target || !target->alive)
@@ -439,8 +483,46 @@ MoveOrder MovePlanner::PlanChase(Player* bot, BotState const& state, Perception 
     order.active = true;
     order.dest = target->pos;
 
+    // Test 2 — HONEST CHASE. The focus's track is the SHARED truth; a focus
+    // this bot cannot actually see (stealthed, undetected — absent from its
+    // VisibleView) cannot be chased without cheating. This was the priest's
+    // runs-to-mid-to-shield mistake: she beelined an invisible rogue's true
+    // coordinates and planted in the open. The honest response to an unseen
+    // threat is the defensive GUARD posture: exposure-dominant EQS — hug
+    // cover so no unseen opener comes from an unwatched arc, hold the ally
+    // heal floor. Class-agnostic: ANY bot whose target vanishes guards
+    // instead of tracking ghosts. The moment the opener lands, the focus
+    // reappears in the view and normal pursuit resumes.
+    if (VisibleView const* vv = truth.ViewFor(bot->GetGUID()))
+        if (!vv->ByGuid(target->guid))
+        {
+            EqsQuery q;
+            q.mode = EqsMode::GUARD;
+            q.objective = bot->GetPosition();
+            for (VisibleUnit const& vu : vv->units)
+                if (!vu.hostile && vu.track->alive)
+                {
+                    q.hasAlly = true;
+                    q.ally = vu.track->pos;
+                    break;
+                }
+            Position eqsDest;
+            if (EqsPickDest(bot, truth, vv, q, eqsDest, state.eqs))
+            {
+                _meleeHold.erase(bot->GetGUID());
+                order.dest = eqsDest;
+                return order;
+            }
+            // No candidate: stand honest rather than chase the unseen.
+            order.dest = bot->GetPosition();
+            return order;
+        }
+
     float const dist = bot->GetExactDist2d(&target->pos);
     bool const wasHolding = _meleeHold.contains(bot->GetGUID());
+
+    if (!bot->HasStealthAura())
+        _stealthHold.erase(bot->GetGUID());
 
     // R19: stealthed with no energy to open — hold at the stand-off outside
     // detection and Psychic Scream (~8y) radius, timing the approach to energy
@@ -464,9 +546,19 @@ MoveOrder MovePlanner::PlanChase(Player* bot, BotState const& state, Perception 
         // Once inside the window she falls through to the melee approach: Sap
         // fires en route, then she holds melee (autos suppressed while stealthed)
         // waiting out the shield to open at full energy — no re-shield gap.
+        float const botSpeed = std::max(bot->GetSpeed(MOVE_RUN), 0.1f);
+        bool const latchedHold = [&]
+        {
+            auto const it = _stealthHold.find(bot->GetGUID());
+            return it != _stealthHold.end() && it->second.holding;
+        }();
+        float const holdMargin = latchedHold
+            ? STEALTH_APPROACH_MARGIN_SEC
+            : STEALTH_APPROACH_MARGIN_SEC + STEALTH_HOLD_HYST_SEC;
+
+        bool wantHold = false;
         if (target->shieldExpirySec > 0.0f)
         {
-            float const botSpeed = std::max(bot->GetSpeed(MOVE_RUN), 0.1f);
             CloseSolution const toSap = TimeToClose(
                 bot->GetPositionX(), bot->GetPositionY(), botSpeed,
                 target->pos.GetPositionX(), target->pos.GetPositionY(),
@@ -474,61 +566,75 @@ MoveOrder MovePlanner::PlanChase(Player* bot, BotState const& state, Perception 
             float const closeNeedSec = toSap.reachable
                 ? toSap.seconds
                 : std::max(0.0f, dist - SAP_CAST_RANGE) / botSpeed;
-            if (target->shieldExpirySec > SAP_TRIGGER_SEC + closeNeedSec + STEALTH_APPROACH_MARGIN_SEC)
-            {
-                float dx = bot->GetPositionX() - target->pos.GetPositionX();
-                float dy = bot->GetPositionY() - target->pos.GetPositionY();
-                float const len = std::sqrt(dx * dx + dy * dy);
-                if (len < 0.01f)
-                {
-                    dx = 1.0f;
-                    dy = 0.0f;
-                }
-                else
-                {
-                    dx /= len;
-                    dy /= len;
-                }
-                order.dest.Relocate(target->pos.GetPositionX() + dx * SAP_SAFE_STANDOFF_YD,
-                                    target->pos.GetPositionY() + dy * SAP_SAFE_STANDOFF_YD,
-                                    target->pos.GetPositionZ());
-                _meleeHold.erase(bot->GetGUID());
-                return order;
-            }
-            // else: shield about to expire — fall through to the melee approach
-            // so she ARRIVES as it drops, Cheap Shot ready.
+            wantHold = target->shieldExpirySec > SAP_TRIGGER_SEC + closeNeedSec + holdMargin;
+        }
+        float const energy = float(bot->GetPower(POWER_ENERGY));
+        if (!wantHold && energy < STEALTH_OPENER_ENERGY)
+        {
+            // Too early to open: hold OUT until energy is ~one approach away
+            // from the opener ("back in just in time").
+            float const secToOpener = (STEALTH_OPENER_ENERGY - energy) / ENERGY_REGEN_PER_SEC;
+            float const closeSec = std::max(0.0f, dist - MELEE_HOLD_RANGE) / botSpeed;
+            wantHold = secToOpener > closeSec + holdMargin;
         }
 
-        float const energy = float(bot->GetPower(POWER_ENERGY));
-        if (energy < STEALTH_OPENER_ENERGY)
+        // ONE latched posture decision (hysteresis + dwell) for both hold
+        // reasons — evaluated per tick, flipped at most once per dwell.
+        if (LatchStealthHold(bot->GetGUID(), wantHold))
         {
-            float const secToOpener = (STEALTH_OPENER_ENERGY - energy) / ENERGY_REGEN_PER_SEC;
-            float const botSpeed = std::max(bot->GetSpeed(MOVE_RUN), 0.1f);
-            float const closeSec = std::max(0.0f, dist - MELEE_HOLD_RANGE) / botSpeed;
-            if (secToOpener > closeSec + STEALTH_APPROACH_MARGIN_SEC)
+            float const standoffYd =
+                target->shieldExpirySec > 0.0f ? SAP_SAFE_STANDOFF_YD : STEALTH_STANDOFF_YD;
+            // EQS hold: wait somewhere sane-but-random on the standoff
+            // ring — behind cover / their rear arc — not on the readable
+            // radial. Legacy radial below is the no-candidate fallback.
+            Position eqsDest;
+            if (EqsStealthDest(bot, state, truth, target, EqsMode::HOLD,
+                standoffYd, eqsDest))
             {
-                // Too early to open: hold OUT at stand-off (back off if closer).
-                float dx = bot->GetPositionX() - target->pos.GetPositionX();
-                float dy = bot->GetPositionY() - target->pos.GetPositionY();
-                float const len = std::sqrt(dx * dx + dy * dy);
-                if (len < 0.01f)
-                {
-                    dx = 1.0f;
-                    dy = 0.0f;
-                }
-                else
-                {
-                    dx /= len;
-                    dy /= len;
-                }
-                order.dest.Relocate(target->pos.GetPositionX() + dx * STEALTH_STANDOFF_YD,
-                                    target->pos.GetPositionY() + dy * STEALTH_STANDOFF_YD,
-                                    target->pos.GetPositionZ());
+                order.dest = eqsDest;
                 _meleeHold.erase(bot->GetGUID());
                 return order;
             }
-            // else: time to close so we arrive as the opener comes online —
-            // fall through to the melee approach below.
+            float dx = bot->GetPositionX() - target->pos.GetPositionX();
+            float dy = bot->GetPositionY() - target->pos.GetPositionY();
+            float const len = std::sqrt(dx * dx + dy * dy);
+            if (len < 0.01f)
+            {
+                dx = 1.0f;
+                dy = 0.0f;
+            }
+            else
+            {
+                dx /= len;
+                dy /= len;
+            }
+            order.dest.Relocate(target->pos.GetPositionX() + dx * standoffYd,
+                                target->pos.GetPositionY() + dy * standoffYd,
+                                target->pos.GetPositionZ());
+            _meleeHold.erase(bot->GetGUID());
+            return order;
+        }
+        // Posture says close: the shield is about to expire (arrive as it
+        // drops, Cheap Shot ready) or energy is one approach from full.
+
+        // Test 1 CLOSE: the window is open — approach on an EQS curve
+        // (detection-averse, cover-using, novel across matches) instead of
+        // the straight lane. Inside REAR_SEEK_MAX_YD the rear-arc seek
+        // below owns the final yards; with no valid candidate the legacy
+        // straight chase stands.
+        if (dist > REAR_SEEK_MAX_YD)
+        {
+            Position eqsDest;
+            if (EqsStealthDest(bot, state, truth, target, EqsMode::CLOSE,
+                STEALTH_STANDOFF_YD, eqsDest))
+            {
+                _meleeHold.erase(bot->GetGUID());
+                order.dest = eqsDest;
+                order.holdFacing = dist > FACING_HOLD_MIN_YD;
+                if (order.holdFacing)
+                    order.facing = bot->GetAngle(target->pos.GetPositionX(), target->pos.GetPositionY());
+                return order;
+            }
         }
     }
 
@@ -688,11 +794,50 @@ MoveOrder MovePlanner::PlanChase(Player* bot, BotState const& state, Perception 
 
     if ((activeCcRear || seekingPreFinisherRear || stealthedSapSeek || inDanceRear) && dist < REAR_SEEK_MAX_YD)
     {
+        // "Behind" is the whole rear HALF-ARC, not one point — the
+        // positional gates (Backstab/Ambush, no dodge/parry) pass anywhere
+        // in it, and rear access is the rogue's damage kernel: no behind =
+        // no ambushes = loss. A pillar-hugged target blocks the dead-astern
+        // point long before it blocks the arc (drill 7 geometry: one bad
+        // point, ~most of the arc open). Fan the arc: dead-astern first
+        // (max margin against target rotation), then offsets on the bot's
+        // own side (shortest walk, no crossing the front), then the far
+        // side; first occupiable spot wins. Only a fully-walled rear —
+        // a genuine corner — falls back to fighting from the current spot.
         float const backDir = target->pos.GetOrientation() + float(M_PI);
-        float const bx = target->pos.GetPositionX() + std::cos(backDir) * REAR_HOLD_YD;
-        float const by = target->pos.GetPositionY() + std::sin(backDir) * REAR_HOLD_YD;
+        float diff = bot->GetAngle(target->pos.GetPositionX(), target->pos.GetPositionY())
+            + float(M_PI) - backDir;
+        while (diff > float(M_PI))
+            diff -= 2.0f * float(M_PI);
+        while (diff < -float(M_PI))
+            diff += 2.0f * float(M_PI);
+        float const botSide = diff >= 0.0f ? 1.0f : -1.0f;
+
+        bool found = false;
+        Position rear;
+        for (float off : { 0.0f, 0.35f, 0.7f, 1.05f, 1.31f })    // 0..75°: inside the rear half with rotation margin
+        {
+            for (float side : { botSide, -botSide })
+            {
+                if (off == 0.0f && side != botSide)
+                    continue;
+                float const a = backDir + off * side;
+                Position const cand(target->pos.GetPositionX() + std::cos(a) * REAR_HOLD_YD,
+                                    target->pos.GetPositionY() + std::sin(a) * REAR_HOLD_YD,
+                                    target->pos.GetPositionZ());
+                if (truth.RayOccupiable(bot->GetPosition(), cand))
+                {
+                    rear = cand;
+                    found = true;
+                    break;
+                }
+            }
+            if (found)
+                break;
+        }
+
         _meleeHold.erase(bot->GetGUID());
-        order.dest.Relocate(bx, by, target->pos.GetPositionZ());
+        order.dest = found ? rear : bot->GetPosition();
         order.holdFacing = true;
         order.facing = bot->GetAngle(target->pos.GetPositionX(), target->pos.GetPositionY());
         return order;

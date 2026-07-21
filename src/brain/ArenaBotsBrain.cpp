@@ -207,6 +207,19 @@ void ArenaBrain::Think()
         else
             state.order.move = _movePlanner.Plan(bot, state, view);        // GATE 3
 
+        // Test 1 telemetry: one EQS line per positioning commit — where she
+        // committed and what the score saw (the drill loop's diagnosis line).
+        if (state.eqs.fresh)
+        {
+            if (logging)
+                _log.Event("EQS", Acore::StringFormat(
+                    "bot={} mode={} x={:.1f} y={:.1f} bearing={:.0f} score={:.2f} exp={:.2f} novel={} cands={}",
+                    bot->GetName(), state.eqs.mode, state.eqs.x, state.eqs.y,
+                    state.eqs.bearingDeg, state.eqs.score, state.eqs.exposure,
+                    uint32(state.eqs.novelPath), uint32(state.eqs.candidates)));
+            state.eqs.fresh = false;
+        }
+
         state.order.cast = _castPlanner.Plan(bot, state, view, _log);      // GATE 2
 
         // Choke point OUT: difficulty may delay/perturb/veto (identity now).
@@ -442,6 +455,14 @@ BotTickRecord ArenaBrain::MakeRecord(Player* bot, BotState const& state)
         if (_perception.RayLoS(bot->GetPosition(), enemy.pos))
             ++rec.enemiesWithLoS;
     }
+
+    // L0 audit: the view-gated hostile count beside the truth count —
+    // visFoes < enemies in the log IS the honest-stealth gate firing.
+    if (VisibleView const* view = _perception.ViewFor(bot->GetGUID()))
+        for (VisibleUnit const& vu : view->units)
+            if (vu.hostile && vu.track->alive)
+                ++rec.visFoes;
+
     return rec;
 }
 

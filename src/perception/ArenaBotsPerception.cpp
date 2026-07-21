@@ -34,6 +34,14 @@ constexpr float APPROACH_DIST = 2.0f;
 // Net-dps window for the death clock.
 constexpr uint32 TTD_WINDOW_MS = 3000;
 
+// Velocity EMA (drill 10, human priest): a jumping/jinking human's per-tick
+// position delta reads as velocity spikes, and those poison EVERY
+// TimeToClose consumer (the stealth hold/close flap, kite closing
+// detection, lead pursuit). ~350ms time constant at the 100ms brain tick:
+// real direction changes track within half a second; single-tick spikes
+// are damped to noise.
+constexpr float VEL_EMA_ALPHA = 0.3f;
+
 // N3: the PvP trinket / Medallion spell — "removes all movement-impairing
 // and loss-of-control effects." The one item answer that matters in arena.
 constexpr uint32 PVP_TRINKET_SPELL = 42292;
@@ -108,17 +116,22 @@ bool WantsRangeBand(Player* player)
     return IsRangedAutoFighter(player) || IsCasterKiter(player);
 }
 
-void Perception::Refresh(Map* map, Roster const& /*roster*/)
+void Perception::Refresh(Map* map, Roster const& roster)
 {
     _map = map;
     _teams[TEAM_ALLIANCE].clear();
     _teams[TEAM_HORDE].clear();
+    _views.clear();
     _cover = nullptr;
 
     if (!map)
         return;
 
     _cover = CoverFor(map->GetId());
+
+    // L0: the within-tick Player* set matching the tracks, handed to
+    // BuildViews once the table is complete. Never stored past this call.
+    std::vector<Player*> present;
 
     uint32 const nowMs = getMSTime();
     Map::PlayerList const& players = map->GetPlayers();
@@ -137,6 +150,7 @@ void Perception::Refresh(Map* map, Roster const& /*roster*/)
         track.name = player->GetName();
         track.team = team;
         track.pos = player->GetPosition();
+        track.facing = player->GetOrientation();
         track.runSpeed = player->GetSpeed(MOVE_RUN);
         track.reachYd = ClassReachYd(player->getClass());
         track.healthPct = player->GetHealthPct() / 100.0f;
@@ -369,14 +383,21 @@ void Perception::Refresh(Map* map, Roster const& /*roster*/)
             float const dt = float(getMSTimeDiff(hist->second.timeMs, nowMs)) / float(IN_MILLISECONDS);
             if (dt > 0.0f && dt <= 1.0f)
             {
-                track.vx = (track.pos.GetPositionX() - hist->second.pos.GetPositionX()) / dt;
-                track.vy = (track.pos.GetPositionY() - hist->second.pos.GetPositionY()) / dt;
+                float const rawVx = (track.pos.GetPositionX() - hist->second.pos.GetPositionX()) / dt;
+                float const rawVy = (track.pos.GetPositionY() - hist->second.pos.GetPositionY()) / dt;
+                track.vx = hist->second.vx + VEL_EMA_ALPHA * (rawVx - hist->second.vx);
+                track.vy = hist->second.vy + VEL_EMA_ALPHA * (rawVy - hist->second.vy);
             }
         }
-        _history[track.guid] = { track.pos, nowMs };
+        _history[track.guid] = { track.pos, nowMs, track.vx, track.vy };
 
         _teams[team].push_back(std::move(track));
+        present.push_back(player);
     }
+
+    // L0: per-observer views over the completed track table — the honest
+    // visibility boundary every scorer reads (ArenaBotsVisibleView.cpp).
+    BuildViews(roster, present);
 }
 
 std::span<UnitTrack const> Perception::Team(TeamId team) const
