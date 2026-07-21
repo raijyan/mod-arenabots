@@ -39,6 +39,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -51,7 +52,7 @@ namespace
 
 bool DrillAttempt(Player* commander, std::vector<std::string> const& enemyNames,
                   std::vector<std::string> const& allyNames, bool commanderPlays, bool commanderChases,
-                  uint8 attempt);
+                  uint8 attempt, float aggression = 0.0f, bool mutualKill = false);
 
 constexpr uint8 DRILL_MAX_ATTEMPTS = 8;        // x2s = ~16s of login grace
 constexpr uint32 DRILL_RETRY_DELAY_MS = 2000;
@@ -99,9 +100,10 @@ class RetryOperation : public PlayerbotOperation
 {
 public:
     RetryOperation(ObjectGuid commanderGuid, std::vector<std::string> enemyNames, std::vector<std::string> allyNames,
-                   bool commanderPlays, bool commanderChases, uint8 attempt)
+                   bool commanderPlays, bool commanderChases, uint8 attempt, float aggression, bool mutualKill)
         : _commanderGuid(commanderGuid), _enemyNames(std::move(enemyNames)), _allyNames(std::move(allyNames)),
-          _commanderPlays(commanderPlays), _commanderChases(commanderChases), _attempt(attempt)
+          _commanderPlays(commanderPlays), _commanderChases(commanderChases), _attempt(attempt), _aggression(aggression),
+          _mutualKill(mutualKill)
     {
     }
 
@@ -111,7 +113,7 @@ public:
         if (!commander || !commander->IsInWorld())
             return true;
 
-        return DrillAttempt(commander, _enemyNames, _allyNames, _commanderPlays, _commanderChases, _attempt);
+        return DrillAttempt(commander, _enemyNames, _allyNames, _commanderPlays, _commanderChases, _attempt, _aggression, _mutualKill);
     }
 
     ObjectGuid GetBotGuid() const override { return _commanderGuid; }
@@ -125,6 +127,8 @@ private:
     bool _commanderPlays;
     bool _commanderChases;
     uint8 _attempt;
+    float _aggression;
+    bool _mutualKill;
 };
 
 // Ports the drill's bots into the arena OURSELVES instead of waiting on
@@ -205,7 +209,7 @@ private:
 
 bool DrillAttempt(Player* commander, std::vector<std::string> const& enemyNames,
                   std::vector<std::string> const& allyNames, bool commanderPlays, bool commanderChases,
-                  uint8 attempt)
+                  uint8 attempt, float aggression, bool mutualKill)
 {
     ChatHandler chat(commander->GetSession());
 
@@ -294,10 +298,10 @@ bool DrillAttempt(Player* commander, std::vector<std::string> const& enemyNames,
         std::vector<std::string> enemiesCopy = enemyNames;
         std::vector<std::string> alliesCopy = allyNames;
         commander->m_Events.AddEventAtOffset(
-            [commanderGuid, enemiesCopy, alliesCopy, commanderPlays, commanderChases, attempt]()
+            [commanderGuid, enemiesCopy, alliesCopy, commanderPlays, commanderChases, attempt, aggression, mutualKill]()
             {
                 PlayerbotWorldThreadProcessor::instance().QueueOperation(std::make_unique<RetryOperation>(
-                    commanderGuid, enemiesCopy, alliesCopy, commanderPlays, commanderChases, uint8(attempt + 1)));
+                    commanderGuid, enemiesCopy, alliesCopy, commanderPlays, commanderChases, uint8(attempt + 1), aggression, mutualKill));
             },
             Milliseconds(DRILL_RETRY_DELAY_MS));
         return true;
@@ -363,6 +367,34 @@ bool DrillAttempt(Player* commander, std::vector<std::string> const& enemyNames,
         if (Group* g = p->GetGroup())
             g->RemoveMember(p->GetGUID());
     };
+
+    // Reset the commander to solo before assembling sides. The drill triggers
+    // logins for offline alts, and playerbots auto-invites a master's alts into
+    // his party as they come up - so by the retry the commander leads a party
+    // that is NOT the drill roster. Adopting it wholesale (enemyGroup/allyGroup
+    // = commander->GetGroup()) sweeps a bot destined for the OTHER side into
+    // this side's group; a single ally with a chase-only commander then never
+    // hits the ungroup/regroup branch and gets queued a second time as its own
+    // side, tripping BattlegroundQueue::AddGroup's already-queued ASSERT (hard
+    // server crash). Stripping the party here makes each side build cleanly
+    // from the named lists alone.
+    if (Group* cg = commander->GetGroup())
+    {
+        if (cg->GetLeaderGUID() != commander->GetGUID())
+        {
+            chat.SendSysMessage("arenabots drill: you must lead your group (or be solo)");
+            return true;
+        }
+
+        std::vector<ObjectGuid> strays;
+        for (GroupReference* itr = cg->GetFirstMember(); itr != nullptr; itr = itr->next())
+            if (Player* member = itr->GetSource())
+                if (member != commander)
+                    strays.push_back(member->GetGUID());
+
+        for (ObjectGuid stray : strays)
+            cg->RemoveMember(stray);
+    }
 
     // enemy side: fresh group under the first name - unless the commander
     // chases, then he leads it and the enemy bots join him (his own mind,
@@ -564,7 +596,7 @@ bool DrillAttempt(Player* commander, std::vector<std::string> const& enemyNames,
             if (GET_PLAYERBOT_AI(enemy))
                 chaserGuids.push_back(enemy->GetGUID());
         if (!runnerGuids.empty() || !chaserGuids.empty())
-            sArenaBrainMgr->RegisterPendingDrill(arena->GetInstanceID(), std::move(runnerGuids), std::move(chaserGuids));
+            sArenaBrainMgr->RegisterPendingDrill(arena->GetInstanceID(), std::move(runnerGuids), std::move(chaserGuids), aggression, mutualKill);
     }
 
     // don't wait on the bots' own accept ticks - port them in ourselves
@@ -618,13 +650,15 @@ bool DrillAttempt(Player* commander, std::vector<std::string> const& enemyNames,
 
 } // namespace
 
-// .arenabots drill [watch] <enemy1> [enemy2 ...] [with <ally1> ...]
+// .arenabots drill [watch] <enemy1> [enemy2 ...] [with <ally1> ...] [fight] [aggr <-1..1>]
 // One-command drill setup: enemy bots regrouped under the first name and
 // queued, commander + "with" allies grouped and queued. With "watch" the
 // commander stays OUT of the match (both sides are bots) and can follow it
 // via the core arena spectator (".spect spectate <name>"). "me" (or the
 // commander's own name) in the ENEMY list puts him on the chaser side —
-// human hands against the runner's brain. Offline names are
+// human hands against the runner's brain. "fight" (or "duel") makes the
+// "with" side commit to KILL too (both teams fight to win, not one fleeing);
+// "aggr <-1..1>" seeds both sides' baseline temperament. Offline names are
 // force-logged-in (commander's alts under his account, random bots
 // masterless) and the attempt retries until they land. Bracket comes from
 // the LARGER side, so 2v3 queues 3v3 skirmish.
@@ -650,13 +684,40 @@ bool HandleDrillCommand(ChatHandler* handler, char const* args)
     bool chases = false;
     bool inAllies = false;
     bool leading = true;
+    bool wantAggr = false;      // the token after "aggr" is its value
+    float aggression = 0.0f;    // baseline temperament seeded on both drill sides (design note Part 2)
+    bool mutualKill = false;    // "fight": both sides commit to KILL each other (symmetric duel)
     std::istringstream tokens(args ? args : "");
     std::string token;
     while (tokens >> token)
     {
+        if (wantAggr)
+        {
+            aggression = std::clamp(float(std::atof(token.c_str())), -1.0f, 1.0f);
+            wantAggr = false;
+            continue;
+        }
         if (leading && token == "watch")
         {
             watch = true;
+            continue;
+        }
+        // "aggr <-1..1>" — flag both drill sides' baseline temperament. Anywhere
+        // on the line; the next token is the value. Aggressive re-weights the
+        // score registry (↑kill/cc/util, ↓surv/reserve), passive inverts.
+        if (token == "aggr" || token == "aggression")
+        {
+            leading = false;
+            wantAggr = true;
+            continue;
+        }
+        // "fight" (or "duel") — symmetric mode: the "with" side stops fleeing
+        // and commits to KILL too, so both teams fight to win. Pair with "aggr"
+        // for the degree of commitment.
+        if (token == "fight" || token == "duel")
+        {
+            leading = false;
+            mutualKill = true;
             continue;
         }
         leading = false;
@@ -683,12 +744,12 @@ bool HandleDrillCommand(ChatHandler* handler, char const* args)
         || ((watch || chases) && allyNames.empty()))
     {
         handler->SendSysMessage(
-            "usage: .arenabots drill [watch] <enemy1|me> [enemy2 ...] [with <ally1> ...] "
-            "(watch mode and chasing yourself both need a with-list)");
+            "usage: .arenabots drill [watch] <enemy1|me> [enemy2 ...] [with <ally1> ...] [fight] [aggr <-1..1>] "
+            "(watch mode and chasing yourself both need a with-list; fight = both sides commit to KILL)");
         return true;
     }
 
-    return DrillAttempt(commander, enemyNames, allyNames, !watch && !chases, chases, 0);
+    return DrillAttempt(commander, enemyNames, allyNames, !watch && !chases, chases, 0, aggression, mutualKill);
 }
 
 } // namespace Arenabots

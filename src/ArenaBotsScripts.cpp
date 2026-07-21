@@ -119,7 +119,7 @@ public:
 
     ChatCommandTable GetCommands() const override
     {
-        // SEC_PLAYER to match .playerbots — Mike drives everything from a
+        // SEC_PLAYER to match .playerbots — commands are driven from a
         // player account, and GM-gated commands read as "does not exist".
         static ChatCommandTable arenabotsCommandTable =
         {

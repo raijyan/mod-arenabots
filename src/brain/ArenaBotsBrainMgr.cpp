@@ -8,10 +8,14 @@
 #include "Battleground.h"
 #include "BattlegroundMgr.h"
 #include "Config.h"
+#include "Item.h"
 #include "Log.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
+#include "Spell.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "StringFormat.h"
 
 #include <algorithm>
@@ -45,11 +49,18 @@ void BrainMgr::Update(uint32 diff)
     if (!_enabled)
         return;
 
+    // Complete any teardown a re-entrant OnArenaEnd deferred out of a brain's
+    // own tick — done here, before the loop, so no brain's Update is on the
+    // stack when its unique_ptr (and roster) is freed.
+    PurgeRetiring();
+
+    _inBrainUpdate = true;
     if (_drillBrain)
         _drillBrain->Update(diff);
 
     for (auto& [id, brain] : _brains)
         brain->Update(diff);
+    _inBrainUpdate = false;
 }
 
 ArenaBrain* BrainMgr::DrillBrain()
@@ -83,11 +94,12 @@ void BrainMgr::ObserveDamage(Unit* attacker, Unit* victim, uint32 damage)
         brain->ObserveDamage(attacker, victim, damage);
 }
 
-void BrainMgr::RegisterPendingDrill(uint32 instanceId, std::vector<ObjectGuid> runners, std::vector<ObjectGuid> chasers)
+void BrainMgr::RegisterPendingDrill(uint32 instanceId, std::vector<ObjectGuid> runners, std::vector<ObjectGuid> chasers,
+    float aggression, bool mutualKill)
 {
-    LOG_INFO("arenabots", "brainmgr: drill match pending on instance {} ({} runners, {} chasers)",
-        instanceId, runners.size(), chasers.size());
-    _pending[instanceId] = PendingMatch{ std::move(runners), std::move(chasers) };
+    LOG_INFO("arenabots", "brainmgr: drill match pending on instance {} ({} runners, {} chasers, aggression={:+.2f}, mutualKill={})",
+        instanceId, runners.size(), chasers.size(), aggression, mutualKill);
+    _pending[instanceId] = PendingMatch{ std::move(runners), std::move(chasers), aggression, mutualKill };
 }
 
 // The hard AI handoff, per bot: playerbots suspended FIRST (the authority
@@ -100,12 +112,62 @@ static constexpr std::array<std::pair<ChaseStyle, char const*>, 3> CHASE_STYLES 
     { ChaseStyle::LEAD,      "lead" },
 } };
 
+namespace
+{
+    // R8 harness poison curation. The playerbots apply the PvE set (Instant MH
+    // + Deadly OH); a control rogue in PvP wants Wound (MH, -50% healing — the
+    // Mortal-Strike job) + Crippling (OH, the snare that keeps kill targets in
+    // the cleave's reach). Applied at warmup adopt while playerbots are already
+    // suspended, so it sticks for the match. Casting the poison spell with the
+    // weapon as the item target uses the core's own temp-enchant path — no
+    // hardcoded enchant ids, correct rank per level, overriding the PvE poison.
+    // (The higher-difficulty Mind-numbing "dagger-swap" cheat — apply it vs
+    // casters with no real OH swap — is a future difficulty knob, not here.)
+    constexpr uint32 SPELL_CRIPPLING_POISON = 3408;
+
+    uint32 WoundPoisonForLevel(uint8 level)
+    {
+        if (level >= 78) return 57978;   // Wound Poison VII
+        if (level >= 72) return 57977;   // VI
+        if (level >= 64) return 27188;   // V
+        if (level >= 56) return 13227;   // IV
+        if (level >= 48) return 13226;   // III
+        if (level >= 40) return 13225;   // II
+        if (level >= 32) return 13219;   // I
+        return 0;                        // too low to carry Wound Poison
+    }
+
+    void ApplyPoisonToSlot(Player* bot, uint32 spellId, uint8 equipSlot)
+    {
+        if (!spellId)
+            return;
+        Item* weapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, equipSlot);
+        if (!weapon)
+            return;
+        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
+        if (!spellInfo)
+            return;
+        Spell* spell = new Spell(bot, spellInfo, TRIGGERED_FULL_MASK);
+        SpellCastTargets targets;
+        targets.SetItemTarget(weapon);
+        spell->prepare(&targets);
+    }
+
+    void CurateRoguePoisons(Player* bot)
+    {
+        if (!bot || bot->getClass() != CLASS_ROGUE)
+            return;
+        ApplyPoisonToSlot(bot, WoundPoisonForLevel(bot->GetLevel()), EQUIPMENT_SLOT_MAINHAND);
+        ApplyPoisonToSlot(bot, SPELL_CRIPPLING_POISON, EQUIPMENT_SLOT_OFFHAND);
+    }
+}
+
 // Suspend playerbots + adopt (or re-role) one bot. The map guard is the
 // same one the gate pass used: at warmup arrival the bot is on the arena
 // map, but a straggler ported late may not be — false means "not yet, try
 // again at the gate".
 bool BrainMgr::AdoptOne(ArenaBrain* brain, Battleground* bg, ObjectGuid guid,
-    Objective objective, ObjectGuid focus, ChaseStyle style)
+    Objective objective, ObjectGuid focus, ChaseStyle style, float aggression)
 {
     Player* bot = ObjectAccessor::FindPlayer(guid);
     if (!bot || !bot->IsInWorld() || bot->GetMapId() != bg->GetMapId())
@@ -117,9 +179,10 @@ bool BrainMgr::AdoptOne(ArenaBrain* brain, Battleground* bg, ObjectGuid guid,
         bot->GetMotionMaster()->Clear();
         bot->GetMotionMaster()->MoveIdle();
         brain->Adopt(bot);
+        CurateRoguePoisons(bot);        // R8: override the PvE poison set (Wound MH + Crippling OH)
     }
     brain->AssignRole(guid, objective, focus, bot->GetBgTeamId(),
-        objective == Objective::KILL ? style : ChaseStyle::DIRECT);
+        objective == Objective::KILL ? style : ChaseStyle::DIRECT, aggression);
     return true;
 }
 
@@ -157,7 +220,7 @@ void BrainMgr::OnArenaWarmupArrival(Battleground* bg, Player* player)
 
     // HOLD until the gates open: stand, own the bot, do OOC setup the kit
     // can express. No fight log yet — the match starts at the gate.
-    if (AdoptOne(brainItr->second.get(), bg, guid, Objective::HOLD, ObjectGuid::Empty, ChaseStyle::DIRECT))
+    if (AdoptOne(brainItr->second.get(), bg, guid, Objective::HOLD, ObjectGuid::Empty, ChaseStyle::DIRECT, pend->second.aggression))
         LOG_INFO("arenabots", "brainmgr: warmup adopt {} ({}) on instance {} — playerbots suspended, holding",
             player->GetName(), isRunner ? "runner" : "chaser", bg->GetInstanceID());
 }
@@ -195,6 +258,10 @@ void BrainMgr::OnArenaStart(Battleground* bg)
     ObjectGuid const runnerFocus = pend->second.runners.empty()
         ? ObjectGuid::Empty
         : pend->second.runners.front();
+    ObjectGuid const chaserFocus = pend->second.chasers.empty()
+        ? ObjectGuid::Empty
+        : pend->second.chasers.front();
+    bool const mutual = pend->second.mutualKill;    // symmetric duel: both sides commit to KILL
 
     std::string notes = Acore::StringFormat("drill map={} instance={}", bg->GetMapId(), bg->GetInstanceID());
 
@@ -204,7 +271,7 @@ void BrainMgr::OnArenaStart(Battleground* bg)
         for (ObjectGuid guid : guids)
         {
             auto const& [style, styleName] = CHASE_STYLES[slot++ % CHASE_STYLES.size()];
-            if (!AdoptOne(brain, bg, guid, objective, focus, style))
+            if (!AdoptOne(brain, bg, guid, objective, focus, style, pend->second.aggression))
             {
                 LOG_ERROR("arenabots", "brainmgr: {} bot {} is not in the arena at start — NOT adopted (it will act on playerbots AI)",
                     role, guid.ToString());
@@ -218,7 +285,11 @@ void BrainMgr::OnArenaStart(Battleground* bg)
         }
     };
 
-    roleSide(pend->second.runners, Objective::HIDE, ObjectGuid::Empty, "runner");
+    // Mutual-fight mode: both sides commit to KILL, each focusing the other
+    // side's first bot — the symmetric "both committed" duel. Otherwise the
+    // classic asymmetric chase: runners HIDE, chasers KILL the runner focus.
+    roleSide(pend->second.runners, mutual ? Objective::KILL : Objective::HIDE,
+        mutual ? chaserFocus : ObjectGuid::Empty, "runner");
     roleSide(pend->second.chasers, Objective::KILL, runnerFocus, "chaser");
 
     brain->OpenFightLog(bg->GetInstanceID(), notes);
@@ -229,9 +300,32 @@ void BrainMgr::OnArenaStart(Battleground* bg)
 
 void BrainMgr::OnArenaEnd(Battleground* bg)
 {
-    _pending.erase(bg->GetInstanceID());
+    uint32 const instanceId = bg->GetInstanceID();
+    _pending.erase(instanceId);
 
-    auto itr = _brains.find(bg->GetInstanceID());
+    auto itr = _brains.find(instanceId);
+    if (itr == _brains.end())
+        return;
+
+    // A controlled bot's finisher can end the match from inside this brain's
+    // own Update (EndBattleground -> OnBattlegroundEnd fires synchronously).
+    // Releasing the roster and erasing the brain here would free the very
+    // container being iterated up the stack (crash: ArenaBrain::Update over a
+    // freed _roster). Defer the teardown to the next safe tick; the brain is
+    // flagged so it stops ticking in the meantime.
+    if (_inBrainUpdate)
+    {
+        itr->second->MarkRetiring();
+        _retiring.insert(instanceId);
+        return;
+    }
+
+    RetireBrain(instanceId);
+}
+
+void BrainMgr::RetireBrain(uint32 instanceId)
+{
+    auto itr = _brains.find(instanceId);
     if (itr == _brains.end())
         return;
 
@@ -240,26 +334,46 @@ void BrainMgr::OnArenaEnd(Battleground* bg)
     {
         brain->Release(guid);
 
-        // Playerbots stays SUSPENDED: a real client sits frozen on the score
-        // screen through WAIT_LEAVE, so the bots do too (field report: the
-        // old resume-here made them a half-alive brawl in the corpse of the
-        // match). Motion is cleared because the brain's last order would
-        // keep marching; OnPlayerRemovedFromArena resumes the AI when the
-        // core ports them out. Teleports still land while suspended — the
-        // flag gates UpdateAI, not PlayerbotHolder::UpdateSessions.
+        // March the bots straight out of the arena rather than parking them on
+        // the WAIT_LEAVE score screen for the 2-minute auto-remove: the
+        // instance stays occupied until every participant leaves, which blocks
+        // queuing the next drill. Playerbots stays SUSPENDED (via _frozen)
+        // until the core ports each bot out, where OnPlayerRemovedFromArena
+        // resumes its AI — so nothing brawls in the corpse of the match on the
+        // way out. Dead losers are stood up first: LeaveBattleground on a
+        // corpse would strand a ghost at the entry point.
+        _frozen[guid] = instanceId;
         if (Player* bot = ObjectAccessor::FindPlayer(guid))
         {
+            if (!bot->IsAlive())
+            {
+                bot->ResurrectPlayer(1.0f);
+                bot->SpawnCorpseBones();
+            }
             bot->GetMotionMaster()->Clear();
             bot->GetMotionMaster()->MoveIdle();
             bot->StopMoving();
+            bot->LeaveBattleground();
         }
-        _frozen[guid] = bg->GetInstanceID();
     }
 
     brain->CloseFightLog();
     _brains.erase(itr);
-    _matchTypes.erase(bg->GetInstanceID());
-    LOG_INFO("arenabots", "brainmgr: match brain retired on instance {}", bg->GetInstanceID());
+    _matchTypes.erase(instanceId);
+    _retiring.erase(instanceId);
+    LOG_INFO("arenabots", "brainmgr: match brain retired on instance {}", instanceId);
+}
+
+void BrainMgr::PurgeRetiring()
+{
+    if (_retiring.empty())
+        return;
+
+    // RetireBrain erases from _retiring; iterate a snapshot.
+    std::vector<uint32> ids(_retiring.begin(), _retiring.end());
+    for (uint32 id : ids)
+        RetireBrain(id);
+    _retiring.clear();
 }
 
 void BrainMgr::OnPlayerRemovedFromArena(Battleground* bg, Player* player)

@@ -14,10 +14,31 @@
 #include "Player.h"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 namespace Arenabots
 {
+
+namespace
+{
+    // Layer A (facing-and-positioning-design.md): a hold-facing leg decouples
+    // facing from heading. Price by the heading-vs-facing angle:
+    constexpr float FACING_FORWARD_EPS = 0.26f;             // ~15°: facing ≈ heading → plain forward leg
+    constexpr float FACING_DRIFT_RAD   = 0.20f;             // ~11°: held facing drifted from last emit → re-issue
+    constexpr float BACKPEDAL_DELTA    = float(M_PI) * 0.5f; // heading >90° off facing = backward → MOVE_RUN_BACK
+
+    // Smallest signed angle a−b, folded to [-pi, pi].
+    float AngleDelta(float a, float b)
+    {
+        float d = a - b;
+        while (d > float(M_PI))
+            d -= 2.0f * float(M_PI);
+        while (d < -float(M_PI))
+            d += 2.0f * float(M_PI);
+        return d;
+    }
+}
 
 void MoveExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
 {
@@ -61,7 +82,7 @@ void MoveExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
     }
 
     // Orbit keeps the gate-1 carrot cadence. Planner legs run at PRECISION
-    // cadence (A23, Mike's directive: bots that are TOO GOOD first,
+    // cadence (A23, directive: bots that are TOO GOOD first,
     // aesthetics later): the 1.2y re-issue quantum was the gate-1
     // anti-stutter guard hard-coded as a movement property — the reference
     // sim re-orders every 50ms and so do we now. Spline-restart shimmer is
@@ -79,6 +100,12 @@ void MoveExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
         ? order.lastIssued.GetExactDist2d(order.move.dest.GetPositionX(), order.move.dest.GetPositionY())
         : std::numeric_limits<float>::max();
 
+    // Layer A: while a hold-facing leg runs, a drifted desired facing (the target
+    // moved) must re-issue — the dest is unchanged, so without this the held
+    // facing would coast on a stale angle and the strafe would stop tracking.
+    bool const facingDrifted = order.move.holdFacing && order.everIssued
+        && std::fabs(AngleDelta(order.move.facing, order.lastIssuedFacing)) > FACING_DRIFT_RAD;
+
     // Planted: the plan still points at the last physical order and either
     // the bot stands on it or its leg already ran to completion — nothing to
     // send (a per-tick MovePoint to your own feet renders as stutter-in-
@@ -89,9 +116,10 @@ void MoveExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
             || bot->GetExactDist2d(order.move.dest.GetPositionX(), order.move.dest.GetPositionY()) <= 0.25f))
         return;
 
-    // Order standing and the leg not nearly consumed: nothing to send.
+    // Order standing and the leg not nearly consumed: nothing to send — unless
+    // the held facing drifted (Layer A), which re-issues to track the target.
     if (order.everIssued && legRunning && legOurs && !nearLegEnd
-        && (order.orbiting || destDrift <= refreshDist))
+        && (order.orbiting || destDrift <= refreshDist) && !facingDrifted)
         return;
 
     // Fresh out of CC: the fleeing/stun generator legitimately replaced our
@@ -117,13 +145,35 @@ void MoveExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
     if (z <= INVALID_HEIGHT)
         z = order.move.dest.GetPositionZ();
 
-    mm->MovePoint(ARENABRAIN_MOVE_ORDER_ID, x, y, z);
+    // Layer A realisation: a hold-facing leg whose heading differs from the
+    // desired facing is a STRAFE (full run) or BACKPEDAL (MOVE_RUN_BACK) — emit
+    // the leg with a held facing (orientation) and the priced speed. Otherwise
+    // (facing ≈ heading, or no hold order) fall to the plain forward leg, byte-
+    // for-byte today's behaviour so the A1 authority loop is untouched.
+    float const heading = bot->GetAngle(x, y);
+    float const faceDelta = order.move.holdFacing ? std::fabs(AngleDelta(heading, order.move.facing)) : 0.0f;
+    if (order.move.holdFacing && faceDelta > FACING_FORWARD_EPS)
+    {
+        float const speed = faceDelta > BACKPEDAL_DELTA ? bot->GetSpeed(MOVE_RUN_BACK) : 0.0f;  // 0 = default run
+        float ori = order.move.facing;
+        if (ori <= 0.0f)
+            ori = 0.0001f;      // the core applies SetFacing only for orientation > 0
+        mm->MovePoint(ARENABRAIN_MOVE_ORDER_ID, x, y, z, FORCED_MOVEMENT_NONE, speed, ori, true, true);
+        order.lastIssuedFacing = order.move.facing;
+    }
+    else
+    {
+        mm->MovePoint(ARENABRAIN_MOVE_ORDER_ID, x, y, z);
+        order.lastIssuedFacing = heading;
+    }
     order.lastIssued.Relocate(x, y, z);
     order.everIssued = true;
     ++order.ordersIssued;
 
-    LOG_DEBUG("arenabots", "A:MOVE-OK bot={} -> ({:.1f}, {:.1f}, {:.1f}) mmtop={} orders={}",
-        bot->GetName(), x, y, z, uint32(mm->GetCurrentMovementGeneratorType()), order.ordersIssued);
+    LOG_DEBUG("arenabots", "A:MOVE-OK bot={} -> ({:.1f}, {:.1f}, {:.1f}) mmtop={} orders={} facing={}",
+        bot->GetName(), x, y, z, uint32(mm->GetCurrentMovementGeneratorType()), order.ordersIssued,
+        order.move.holdFacing && faceDelta > FACING_FORWARD_EPS
+            ? (faceDelta > BACKPEDAL_DELTA ? "backpedal" : "strafe") : "forward");
 }
 
 } // namespace Arenabots

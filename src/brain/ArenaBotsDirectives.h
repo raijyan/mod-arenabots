@@ -64,6 +64,19 @@ struct Directive
     ObjectGuid focus;           // kill target (or heal target for healers)
     ObjectGuid ccAssignment;    // victim this bot should CC, if any
     uint8 ccDrSchool = 0;       // DR group the planned CC belongs to
+
+    // The passive↔aggressive scalar (docs/positioning-and-aggression-design.md
+    // Part 2). ONE dial in [-1,+1] that re-weights the CLOSED term registry —
+    // it never spawns a term. 0 = neutral (identity; existing benches
+    // unchanged). +1 = fully aggressive (commit for the kill, discount own
+    // survival/reserve); -1 = fully passive (survive, pool, position safe).
+    //   aggression = baselineAggression (per-bot, static) + momentum (per-team,
+    //   dynamic). AssignRole seeds the baseline; TeamPlay::Decide recomputes
+    //   the effective `aggression` each tick from the team advantage signal.
+    // The ENGINE reads `aggression` (effective); `baselineAggression` is kept
+    // so the split is observable (log "aggression=0.8 (base 0.3 + mom 0.5)").
+    float aggression = 0.0f;             // effective — what Weighted() re-weights on
+    float baselineAggression = 0.0f;     // static per-bot temperament (the momentum floor)
 };
 
 // Idempotent movement order: the absolute coordinate to hold or reach.
@@ -71,7 +84,13 @@ struct MoveOrder
 {
     bool active = false;
     Position dest;
-    float facing = 0.0f;        // 0 = pathing decides; else the humaniser holds this facing (strafe)
+    // Layer A (facing-and-positioning-design.md) — facing decoupled from heading.
+    // When holdFacing, the Humaniser holds `facing` (an absolute angle) while the
+    // leg travels, and prices the leg by the heading-vs-facing angle: forward /
+    // strafe run full (7.0), backpedal at MOVE_RUN_BACK (4.5). When false, the
+    // leg faces its own movement direction (default — today's behaviour).
+    float facing = 0.0f;        // desired absolute facing angle (radians) when holdFacing
+    bool holdFacing = false;    // strafe/backpedal: hold `facing` instead of facing the heading
     uint32 reasonTag = 0;       // planner-assigned tag for the fight log
 };
 
@@ -133,6 +152,7 @@ struct BotOrder
 
     // Physical-order bookkeeping.
     Position lastIssued;
+    float lastIssuedFacing = 0.0f;  // Layer A: facing of the last emitted strafe/backpedal leg (drift → re-emit)
     bool everIssued = false;
     bool lostControl = false;   // was CC'd last tick — first recovery re-issue is not a violation
     uint32 ordersIssued = 0;

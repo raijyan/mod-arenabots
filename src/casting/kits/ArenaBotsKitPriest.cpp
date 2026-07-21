@@ -386,8 +386,8 @@ namespace
     // The sim's scare rule: fires only when it can hit TWO+ chasers at
     // once. Victim counting is the MODEL's PBAoE scan (per-victim
     // immunity on both slots, own Fear Ward never vetoes — 132/132b);
-    // the 2+ demand and the latency-margin radius stay policy. (Mike:
-    // later it also fires on a single target when it reduces danger or
+    // the 2+ demand and the latency-margin radius stay policy. (Later
+    // this also fires on a single target when it reduces danger or
     // assists a kill — a separate entry, not a loosening of this one.
     // Window/forcing/peel scream classes (§3.3) are team-brain pricing.)
     char const* ScreamUsable(KitContext const& ctx)
@@ -1003,6 +1003,13 @@ namespace
         if (!truth)
             return ObjectGuid::Empty;
 
+        if (ctx.directive && ctx.directive->ccAssignment)
+        {
+            UnitTrack const* ccTrack = truth->Track(ctx.directive->ccAssignment);
+            if (ccTrack && ccTrack->alive && !ccTrack->ccd && ccTrack->powerType == POWER_MANA && ccTrack->powerPct >= BURN_TARGET_MANA_FRAC)
+                return ctx.directive->ccAssignment;
+        }
+
         ObjectGuid best;
         float bestMana = 0.0f;
         for (UnitTrack const& enemy : truth->OpponentsOf(ctx.team))
@@ -1263,11 +1270,11 @@ namespace
     // off-doctrine).
     AbilityDecl const PRIEST_DECLS[] =
     { // name                  rank-1                      roles                            semantics
-        { "PowerWordShield",    SPELL_PW_SHIELD_R1,        ROLE_SURVIVAL,                   0 },
+        { "PowerWordShield",    SPELL_PW_SHIELD_R1,        ROLE_SURVIVAL,                   SEM_MAINTAIN_PROTECTIVE },
         { "PsychicScream",      SPELL_PSYCHIC_SCREAM_R1,   ROLE_PEEL | ROLE_CC,             SEM_PBAOE_BOTH_SLOTS },
         { "Penance",            SPELL_PENANCE_R1,          ROLE_SURVIVAL | ROLE_SUSTAIN,    0 },
         { "FlashHeal",          SPELL_FLASH_HEAL_R1,       ROLE_SURVIVAL | ROLE_SUSTAIN,    0 },
-        { "Renew",              SPELL_RENEW_R1,            ROLE_SUSTAIN,                    0 },
+        { "Renew",              SPELL_RENEW_R1,            ROLE_SUSTAIN,                    SEM_MAINTAIN_PROTECTIVE },
         { "PrayerOfMending",    SPELL_PRAYER_OF_MENDING,   ROLE_SUSTAIN,                    0 },
         { "PainSuppression",    SPELL_PAIN_SUPPRESSION,    ROLE_SURVIVAL,                   SEM_TTD_TRIGGER },
         { "ShadowWordPain",     SPELL_SW_PAIN_R1,          ROLE_SUSTAIN | ROLE_SETUP,       0 },

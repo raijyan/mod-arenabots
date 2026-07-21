@@ -142,6 +142,34 @@ constexpr float SURVIVAL_RELAXED_TTD_SEC = 30.0f;
 constexpr float ANTICIPATION_VALUE_SEC = 12.0f;
 constexpr float ANTICIPATION_HORIZON_SEC = 5.0f;
 
+// Proactive protective self-maintenance (SEM_MAINTAIN_PROTECTIVE): the value,
+// in score-seconds, of KEEPING a self-buff up against a present threat (disc
+// shield on CD, Renew rolling) — insurance the anticipation branch above
+// under-prices for a safe healer, so idle offensive filler out-competed it and
+// she never re-shielded. Credited to the `utility` term (W5's self-buff family)
+// so it survives an aggressive objective's survival down-weighting — an
+// aggressive disc still keeps her shield up. Only while the buff is DOWN, so it
+// refreshes on CD, never spams. Tune against the drill.
+constexpr float MAINTAIN_PROTECTIVE_VALUE_SEC = 9.0f;
+
+// Sustained OFFENSIVE self-buff maintenance (Mike's SnD law). A combo-point
+// self-buff that boosts attack speed (rogue Slice and Dice) is the DEFAULT
+// state's top combo-point spend: ~full-fight uptime of +40% white damage
+// dwarfs one Eviscerate a healer just heals off, so the instant the burst
+// window closes and she holds any point, maintaining it must outrank the
+// damage finisher. Detected generically (a combo-point self-buff), never by
+// spell id. This value clears builders/MOVE; the strict "> Eviscerate" order
+// is enforced by crushing the damage finisher while the buff is due. Only
+// while DOWN + in the DEFAULT state (not stealth/burst/pool, target not near
+// dead, >=1 CP) — suppressed in every special window per the law.
+constexpr float SUSTAINED_BUFF_VALUE_SEC = 11.0f;
+// Rule 5 of the law: don't spend the point on the buff when the enemy is
+// nearly dead — just kill. Fraction of max hp below which maintenance is off.
+// Tuned down from 0.20 (Mike): at 20% a healer is still many globals + heals
+// away, and the sustained white damage is exactly what grinds it down there —
+// reserve "just kill" for genuinely lethal range.
+constexpr float SUSTAINED_BUFF_KILL_SUPPRESS_FRAC = 0.15f;
+
 // Finding B22 (run 11, pre-hot doctrine): safety empties a heal's
 // COSTS, never its value. Hinging anticipation purely on contact
 // imminence priced a 65% deficit at ZERO the moment her own scream
@@ -177,7 +205,39 @@ constexpr float MELEE_CONTACT_YD = 5.0f;
 // gradient hinge as the focus' projected TTD crosses the burst horizon
 // (A20: gradient, never a binary execute flag).
 constexpr float KILL_VALUE_SEC = 10.0f;
+
+// B4a — break-in-the-lockout forcing (docs/ttk-mitigation-and-control §B4a).
+// A shield the target CANNOT refresh (Weakened Soul running) is not a wall to
+// idle against: burning it down inside the lockout opens the exposed window
+// where real HP falls with no re-bubble. Credit the shield-chip (absorb soaked)
+// at this multiple ON TOP of its base eHP progress while the lockout runs, so a
+// rogue commits to the break instead of parking at energy cap reading the
+// mitigated killProgress as ~0 (drill fight-4-1784473043: 188 ticks at 100
+// energy, 13.9s of lockout unused, the bubble never broken).
+constexpr float SHIELD_BREAK_FORCE_MULT = 8.0f;
 constexpr float KILL_HINGE_TTD_SEC = 3.0f;
+
+// Lock-then-burst (Mike): damage on a HEALER who can still heal is transient —
+// it gets topped back up. So burst on a FREE healer is worth only this
+// fraction of its face value, which is what lets a Cheap Shot open over an
+// Ambush that would just be healed off. The discount LIFTS (full value) when
+// the hit is LETHAL (dead men don't heal) or the healer is hard-LOCKED
+// (stunned, can't cast) — so a killing Ambush, or any burst landing during the
+// stun, still counts full. Non-healers are never discounted. It emergently
+// gives the "Cheap Shot > Ambush unless it kills or the stun is DR'd" rule:
+// DR shrinks the stun's ccDenial on its own, and lethal/locked lift the
+// discount. Tune by drill. A stun shorter than this reads as "not a lock".
+constexpr float HEAL_TRANSIENT_STICK = 0.35f;
+constexpr float CC_LOCK_MIN_SEC = 0.5f;
+
+// Chain discipline (Mike: CS -> build -> KS -> burst): while the focus is hard-
+// stun-LOCKED and a stun finisher (Kidney) is off cooldown, CP must be HELD to
+// extend the lock, not dumped on a DAMAGE finisher (Eviscerate) into a still-
+// defended target. So a non-lethal damage finisher mid-chain has its value
+// crushed to this — builders win, CP climbs to 5, Kidney lands full at the
+// seam; once Kidney is spent (stun finisher no longer ready) the burst phase
+// opens and Eviscerate is free again. Lethal finishers are never held (kill).
+constexpr float FINISHER_HOLD_MULT = 0.1f;
 
 // Finding B3: a hostile teleport's closing value = chase-seconds erased
 // (distance / victim run speed), capped — closers are how a melee makes
@@ -211,29 +271,17 @@ constexpr float KILL_ENABLE_PER_DEALER_SEC = 2.0f;
 constexpr float CONTACT_MARGIN_YD = 1.0f;   // slack on an ally's reach to the held target
 constexpr float CC_ALLY_IDLE_SEC = 0.5f;    // an ally CC'd longer than this can't capitalize
 
-// R18 Part 2: the CHAIN SEAM. A hard stun landing while the kill target still
-// has more than this much hard stun left is "stacking" — suppressed, so the
-// stun chain (Cheap Shot -> Kidney) fires seamlessly at the seam instead of
-// overlapping. ~1 GCD, so the follow-up queues just as the first stun ends.
-constexpr float CHAIN_SEAM_SEC = 1.0f;
-
-// R13.x: combo-point EFFICIENCY. The beam is depth-2/3, so it can only plan
-// [one-builder > finisher] and never "build to 5 CP then finish" — a 1-CP
-// Kidney's immediate value then beats a bare builder and she wastes a ~20s-
-// cooldown stun on a ~1s duration. Scale a finisher's CC value by
-// cp / FINISHER_EFFICIENT_CP so the greedy per-tick choice BUILDS combo
-// points until high CP, then finishes at (near) full value. Non-finishers
-// (Cheap Shot generates CP, it doesn't need them) are untouched.
-constexpr float FINISHER_EFFICIENT_CP = 5.0f;
-
-// R13.x (generation side): the STORED value of one combo point built on the
-// kill target — the finisher-progress it unlocks. Without it the engine
-// chose builders by raw damage (Sinister Strike over Sub's Hemorrhage),
-// blind to Hemorrhage generating the SAME point for far less energy; now the
-// point is credited and the resourceCost (energy) term breaks the tie toward
-// the efficient generator. Tuning knob — kept below the per-CP finisher
-// value so a built point is worth less than the finisher that cashes it in.
-constexpr float CP_GEN_VALUE_SEC = 3.0f;
+// Generic CC seam timing & control finisher evaluation
+constexpr float CHAIN_SEAM_SEC = 0.05f;
+constexpr float SECONDARY_RESOURCE_MAX_EFFICIENCY = 5.0f;
+constexpr float FINISHER_EFFICIENT_CP = SECONDARY_RESOURCE_MAX_EFFICIENCY;
+constexpr uint8 SECONDARY_RESOURCE_FLOOR = 5;
+constexpr uint8 FINISHER_CP_FLOOR = SECONDARY_RESOURCE_FLOOR;
+constexpr float SECONDARY_RESOURCE_BELOW_FLOOR_MULT = 0.1f;
+constexpr float FINISHER_BELOW_FLOOR_MULT = SECONDARY_RESOURCE_BELOW_FLOOR_MULT;
+constexpr float HEAL_INTERRUPT_HP_FRAC = 0.35f;
+constexpr float RESOURCE_GEN_VALUE_SEC = 3.0f;
+constexpr float CP_GEN_VALUE_SEC = RESOURCE_GEN_VALUE_SEC;
 
 // resourceCost: spend x scarcity (hinged on the pool fraction left).
 constexpr float RESOURCE_SCARCITY_WEIGHT = 2.0f;
@@ -243,7 +291,39 @@ constexpr float RESOURCE_SCARCITY_WEIGHT = 2.0f;
 // fraction x this — a soft push (a high-value finisher still fires), not a
 // veto. Default-pool doctrine: the reserve holds whenever the reactive
 // button is off cooldown; the burst-window exception is R6's to model.
-constexpr float RESERVE_BREACH_WEIGHT = 3.0f;
+constexpr float RESERVE_BREACH_WEIGHT = 6.0f;   // per full-reserve breach (soft push, never paralyze energy flow)
+
+// Energy-overcap opportunity cost (Mike's rule): a regenerating energy pool
+// sitting at cap wastes every regen tick — that is DPS the bot will never get
+// back, so idling at 100 energy is an opportunity LOSS the algo must punish,
+// not a free "pool". Any action of duration `dur` regens ENERGY_REGEN_PER_SEC
+// x dur; whatever exceeds the headroom (max - current) is wasted and priced
+// at ENERGY_OVERCAP_VALUE_SEC per point (~a builder's kill value per energy:
+// Hemo ~10 kill-sec / 30 energy ≈ 0.33). A spend opens headroom so it soaks
+// the regen (implicitly rewarded); MOVE/HOLD at cap eats the full penalty,
+// which only changes the argmax when a spend is actually available (out of
+// range, Hemo isn't enumerated, so a necessary chase still wins). Legit
+// pooling for a timed follow-up is the finisher-efficiency / reserve terms'
+// job — this only bites the pure wasted-regen case. ENERGY only (rage decays
+// by its own rules, mana pooling is normal); haste-scaled regen is accepted
+// drift inside the horizon.
+constexpr float ENERGY_REGEN_PER_SEC = 10.0f;
+constexpr float ENERGY_OVERCAP_VALUE_SEC = 0.33f;
+
+// (A) POOLING-UNDER-LOCK proxy (Mike's energy opportunity-cost point): while
+// the kill target is stun-locked, energy spent on a builder ABOVE the cheapest-
+// per-CP builder is burst fuel thrown away (Backstab 60e vs Hemorrhage 30e — the
+// extra 30 is most of an Ambush you're a couple globals from wanting). Charge
+// the excess energy at this rate. Sized to clear Backstab's raw-damage edge in
+// the stunlock (drill: [Backstab>KS]=37.95 vs [Hemo>KS]=26.15, a ~12 gap over
+// 30 excess energy → >0.4/pt to flip; 0.6 flips it with margin). Only fires
+// WHILE LOCKED, so it never touches the normal-situation Backstab preference.
+// This is the throwaway proxy for the real burst shadow-price (option B).
+// Retuned: at 0.6 the drill still picked Backstab ([Backstab>KS]=30.87 vs
+// [Hemo>KS]=22.67) — the res penalty is weighted down in the final argmax, so
+// the raw excess needs a bigger multiplier to actually clear Backstab's raw-
+// damage edge. 1.5 puts Backstab well under Hemo in the lock.
+constexpr float POOL_BUILDER_ENERGY_VALUE = 1.5f;
 
 // P4 manaWar: a whole enemy mana bar burned is worth most of a kill —
 // it IS the disc priest's 2v2 win condition (§4.5). Value only accrues
@@ -281,6 +361,36 @@ constexpr float DISARM_VALUE_SEC = 1.5f;
 //     (HasAura guard) so it never spams or camps as a magnet.
 constexpr float SETUP_VALUE_SEC = 0.6f;
 
+// SAP-THE-SHIELD (Mike v1). The OOC opener anti-shield play against a priest
+// that pre-shields and won't refresh until it expires. Feeding the opener into
+// a full ~1.5k PW:Shield throws the burst away; instead Sap the shielded target
+// so the absorb rides its OWN clock down while it is incap-locked, then open
+// NAKED the instant it is gone. Only worth Sapping once the shield is short
+// enough for a Sap (chain) to outlast it: SAP_SHIELD_STRIP_MAX_SEC remaining.
+// (v1 is duration-strip only; the Weakened-Soul / brute-force branches come
+// later.) Twin half = the ROLE_OPENER "don't open into a shield" veto.
+constexpr float SAP_SHIELD_STRIP_MAX_SEC   = 12.0f;
+constexpr float SAP_SHIELD_STRIP_VALUE_SEC = 14.0f;
+
+// POOL-THE-OPEN (Mike): the stun opener (Cheap Shot) is a pure stun, NOT
+// Damage-classed, so the R14 breakable-CC embargo does not gate it — it fires
+// the instant it is valued. But while the target sits under OUR breakable CC
+// (Sap) she is stealthed and SAFE: the energy she has not yet regenerated is
+// free burst fuel for the Dance window. Drills fight-4-1784581058 / fight-5-
+// 1784583192: she opened Cheap Shot at 88 energy with ~2s of Sap still on the
+// clock and CLIPPED an Ambush out of the Dance burst — the regression since
+// shield-stripping began (the double-Sap spends her below 100 and she used to
+// open before regenerating back). So VETO the opener (a hard gate, like the
+// embargo — a soft resourceCost penalty is weighted down too far to flip Cheap
+// Shot's control value) while (a) the Sap has more than the safety tail left AND
+// (b) energy is below the target; either clause releasing makes her open — at
+// full energy, or at the Sap tail before the priest wakes. Energy on THIS core
+// is SMOOTH (Player.cpp:1891 regens ~10/s every cycle; the 2s counter gates only
+// rage/health, never energy — the client only DISPLAYS ticks), so "pool to cap"
+// is the whole story: no discrete +20 chunk to preempt server-side.
+constexpr float OPENER_POOL_TAIL_SEC       = 1.0f;    // open with >= this much Sap left (Cheap Shot is instant)
+constexpr float OPENER_POOL_TARGET_ENERGY  = 100.0f;  // pool to full before opening under our own Sap
+
 // interruptRisk: armed-and-able kick vs our visible hard cast is priced
 // as-if-fires (perfect info says he CAN; probability discounts belong to
 // the difficulty layer). Wasted-cast + lockout-window fractions.
@@ -305,8 +415,72 @@ constexpr float REAL_VALUE_EPS_SEC = 0.02f;
 // planned after the completion finds no cast and earns nothing.
 constexpr float INTERRUPT_DENY_VALUE_SEC = 2.5f;
 
+// Denying a HEAL is not the same as denying a Mind Blast: against a healer a
+// kicked heal denies sustain and burns mana — the heart of the matchup. A flat
+// 2.5 lost to a filler Hemo every time, so heals went un-kicked (she Hemo'd
+// into Greater Heals instead of stopping them). This lifts a heal-cast
+// interrupt above raw pressure so Kick wins the slot and its cooldown starts
+// rolling — Mike's "the cheapest interrupt is always kick, get the cooldown
+// going straight away".
+constexpr float INTERRUPT_HEAL_VALUE_SEC = 12.0f;
+
+// Kick poker (Mike's doctrine). A hard cast is a bluff game: kicking EARLY lets
+// the caster JUKE — cancel the cast to bait the kick, then free-cast into the
+// wasted lockout. So the kick is held until the bar is nearly done; a late
+// commit can't be baited (no bar left to fake into) and an instant kick still
+// lands. A CHANNEL has no bluff — it deals its effect in ticks from t=0, so
+// every held tick is value already lost — kick it on sight. The offensive
+// interrupt value ramps in remaining-seconds: ~KICK_EARLY_FRAC with a full bar
+// (hold, juke-safe) up to full at/under KICK_COMMIT_SEC (commit — the latest
+// moment an instant kick still connects). The per-tick re-decide walks the bar
+// down and fires the kick when its rising value finally wins.
+constexpr float KICK_POKER_HOLD_SEC = 0.7f;   // >= this remaining: early, hold
+constexpr float KICK_COMMIT_SEC     = 0.35f;  // <= this remaining: commit, full value
+constexpr float KICK_EARLY_FRAC     = 0.2f;   // held-early value fraction
+
 // holdPayoff: idling a GCD is not free — the clock's unlock must beat it.
 constexpr float HOLD_IDLE_RATE = 0.1f;
+
+// POOL-FOR-FINISHER (Mike's doctrine: "during the stun, the follow-up stun is
+// super important to pool for and maximise length"). At cap CP with the stun-
+// finisher off cooldown and the focus hard-stun-locked, waiting to land a full
+// KS at the seam is the TOP play — not an idle to penalise. This positive HOLD
+// value makes pooling dominate the small crushed alternatives (a capped
+// Backstab/Hemo, an early Eviscerate) that kept beating a zero idle and burned
+// the energy the seam KS needs. Sized above those residuals (~6-7 in drills) so
+// pooling wins cleanly; self-terminates at the seam (focus ccSec drops below
+// CHAIN_SEAM_SEC, the pool state ends, the KS fires). Tunable.
+constexpr float POOL_FINISHER_VALUE_SEC = 12.0f;
+
+// VETO a capped-CP builder during a stun-lock. At 5 CP a builder makes no combo
+// point — its only use to the beam is a GCD to burn out the last of the stun so
+// a follow-up Eviscerate evaluates post-lock at full (un-crushed) value: a
+// wasted 5-CP Backstab at cc=0.2 that delayed the seam KS 0.65s (drill
+// fight-2-...35471, [Backstab>Eviscerate]=41.2 beat the +12 pool). Sized to
+// sink any such line well below the pool value so holding for the seam KS wins.
+constexpr float CAPPED_BUILDER_VETO_SEC = 60.0f;
+
+// BURST ENABLER (Mike): the flip to burst is the enemy locked down by the full
+// KS -> press Shadow Dance to open the burst (Ambush from behind the stunned
+// target). A ROLE_BURST posture does no damage itself; its worth is the burst
+// window it unlocks, so it needs an explicit value or the greedy tick never
+// presses a zero-damage form. Sized to win the first GCD of the burst (above a
+// single Ambush/Eviscerate) so Dance goes down FIRST, then the dump follows.
+// Only credited while the focus is hard-locked AND we are in burst phase, so
+// she can't Dance in the pool phase or on a free target. Tunable.
+constexpr float BURST_ENABLER_VALUE_SEC = 30.0f;
+
+// A PREP whose OWN first-slot value clears this emits STANDALONE — no served
+// follow-up required (B2/B20). Shadow Dance grants FORM_SHADOW_DANCE while the
+// stealth openers it unlocks (Ambush/CS/Garrote) gate on HasStealthAura, not a
+// matching stance mask, so no derived Dance->Ambush enable edge exists and every
+// [Dance>filler] line is unemittable — she scored Dance at 86+ and structurally
+// could not press it. When the burst-enabler value is live (enemy locked, burst
+// phase) Dance is worth pressing on its own; next tick she's in Dance and Ambush
+// enumerates organically. Set well above incumbency/kit-order noise (~2) and
+// below the 30 burst-enabler, so a value-less PREP (Bloodrage) still needs B2's
+// served cast and can't burn a cooldown for a prior.
+constexpr float SUBSTANTIAL_PREP_VALUE_SEC = 8.0f;
 
 // Mid-cast abort friction: the alternative must beat the incumbent
 // completion by this much (score-seconds) before we eat the cancel.

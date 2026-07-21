@@ -16,6 +16,8 @@
 
 #include "ArenaBotsAbilityBook.h"
 
+#include "Item.h"
+#include "ItemTemplate.h"
 #include "Player.h"
 #include "SpellAuraDefines.h"
 #include "SpellInfo.h"
@@ -23,6 +25,7 @@
 #include "Util.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace Arenabots
 {
@@ -36,6 +39,67 @@ uint32 PeriodicTicks(SpellInfo const* info, SpellEffectInfo const& effect)
         return 0;
     int32 const duration = info->GetMaxDuration();
     return duration > 0 ? uint32(duration) / effect.Amplitude : 0;
+}
+
+// Family-specific weapon-damage multipliers the core applies in
+// Spell::EffectWeaponDmg via `totalDamagePercentMod` — invisible to the
+// effect list, so mirrored here or the projection misprices them. The one
+// that matters for the rogue kit: Hemorrhage does +50% with a dagger, which
+// is exactly what makes it out-hit Sinister Strike (SpellEffects.cpp, the
+// SPELLFAMILY_ROGUE block). Grows as MODEL-DIVERGE evidence names more.
+float FamilyDamagePercentMod(SpellInfo const* info, Player* self)
+{
+    float mod = 100.0f;
+    // Hemorrhage: SPELLFAMILY_ROGUE, SpellFamilyFlags[0] & 0x2000000.
+    if (info->SpellFamilyName == SPELLFAMILY_ROGUE && (info->SpellFamilyFlags[0] & 0x2000000))
+    {
+        if (Item const* weapon = self->GetWeaponForAttack(BASE_ATTACK, true))
+            if (weapon->GetTemplate()->SubClass == ITEM_SUBCLASS_WEAPON_DAGGER)
+                AddPct(mod, 50.0f);
+    }
+    return mod;
+}
+
+// P(land) for a MELEE special, mirrored from Unit::MeleeSpellHitResult. A
+// yellow attack is a single roll — miss / dodge / parry / (block) / hit — so
+// the avoided fraction is miss + dodge + parry + mechanic-resist. Dodge and
+// parry apply ONLY from the front and NOT while the victim is casting or
+// controlled (the core zeroes them there — which is why a Kidney on a casting
+// priest can only miss, and one on an already-stunned target always lands).
+// Expertise and the weapon-skill diff are folded in exactly as the core does.
+// Block is ignored (it mitigates, it doesn't avoid). Non-melee/always-hit
+// spells return 1.0 and never reach here.
+float MeleeLandProbability(Player* self, Unit* target, SpellInfo const* info)
+{
+    if (info->HasAttribute(SPELL_ATTR3_ALWAYS_HIT) || info->HasAttribute(SPELL_ATTR0_NO_ACTIVE_DEFENSE))
+        return 1.0f;
+
+    WeaponAttackType const attType = info->DmgClass == SPELL_DAMAGE_CLASS_RANGED ? RANGED_ATTACK : BASE_ATTACK;
+    int32 const skillDiff = int32(self->GetWeaponSkillValue(attType, target))
+        - int32(target->GetMaxSkillValueForLevel(self));
+
+    // miss % (hit rating, skill diff, glancing — the core's own formula).
+    float avoidPct = self->MeleeSpellMissChance(target, attType, skillDiff, info->Id);
+
+    // Mechanic resist (CC vs mechanic-immunity/resist auras) — a whole
+    // separate avoid slice on the same roll.
+    avoidPct += float(target->GetMechanicResistChance(info));
+
+    // Dodge/parry: front only, and not while the victim is mid-cast or under a
+    // control effect (the core sets those chances to 0 in exactly those cases).
+    bool const behind = !target->HasInArc(float(M_PI), self);
+    bool const noActiveDefense = target->IsNonMeleeSpellCast(false, false, true)
+        || target->HasUnitState(UNIT_STATE_CONTROLLED);
+    if (!behind && !noActiveDefense && attType != RANGED_ATTACK)
+    {
+        float const expertise = self->GetExpertiseDodgeOrParryReduction(attType);
+        if (!info->HasAttribute(SPELL_ATTR7_NO_ATTACK_DODGE))
+            avoidPct += std::max(0.0f, target->GetUnitDodgeChance() - float(skillDiff) * 0.04f - expertise);
+        if (!info->HasAttribute(SPELL_ATTR7_NO_ATTACK_PARRY))
+            avoidPct += std::max(0.0f, target->GetUnitParryChance() - float(skillDiff) * 0.04f - expertise);
+    }
+
+    return std::clamp(1.0f - avoidPct / 100.0f, 0.0f, 1.0f);
 }
 }
 
@@ -211,6 +275,12 @@ Projection Project(AbilitySpec const& spec, Player* self, Unit* target, uint8 co
         hi += float(weaponFixed);
         ApplyPct(lo, weaponPctMod);
         ApplyPct(hi, weaponPctMod);
+        // Family multipliers the core folds into totalDamagePercentMod
+        // (Hemorrhage's +50% dagger) — applied on the assembled weapon
+        // damage exactly as core does, before the melee-bonus pipelines.
+        float const familyPct = FamilyDamagePercentMod(spec.info, self);
+        ApplyPct(lo, familyPct);
+        ApplyPct(hi, familyPct);
 
         uint32 doneLo = self->MeleeDamageBonusDone(target, uint32(std::max(0.0f, lo)), BASE_ATTACK, spec.info, spec.school);
         uint32 doneHi = self->MeleeDamageBonusDone(target, uint32(std::max(0.0f, hi)), BASE_ATTACK, spec.info, spec.school);
@@ -335,6 +405,13 @@ Projection Project(AbilitySpec const& spec, Player* self, Unit* target, uint8 co
     if (proj.dmgHi > 0.0f)
         proj.critChance = std::clamp(
             self->SpellDoneCritChance(target, spec.info, spec.school, BASE_ATTACK, false) / 100.0f, 0.0f, 1.0f);
+
+    // Whiff risk for a melee special (rogue/feral yellows) — the engine scales
+    // killProgress and CC value by it so a finisher prices its ~15-25% avoid
+    // chance (and lands for free on a casting/stunned target, where dodge/parry
+    // are off). Melee damage-class only; magic hit is a separate resist model.
+    if (spec.hostile && target != self && spec.info->DmgClass == SPELL_DAMAGE_CLASS_MELEE)
+        proj.landProb = MeleeLandProbability(self, target, spec.info);
 
     // The model REPORTS lockout exposure; the engine prices it (§7 heal-
     // school-lockout: a kick caught mid-cast locks every school it shares).

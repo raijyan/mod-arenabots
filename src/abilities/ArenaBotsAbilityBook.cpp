@@ -73,11 +73,13 @@ void DeriveEffect(AbilitySpec& spec, Player* owner, uint8 effIndex)
         case SPELL_EFFECT_WEAPON_PERCENT_DAMAGE:
         case SPELL_EFFECT_NORMALIZED_WEAPON_DMG:
             AddKind(spec, EffectKind::Damage);
+            spec.directHit = true;      // on-cast payload, not a pure DoT/aura
             break;
         case SPELL_EFFECT_HEAL:
         case SPELL_EFFECT_HEAL_PCT:
         case SPELL_EFFECT_HEAL_MAX_HEALTH:
             AddKind(spec, EffectKind::Heal);
+            spec.directHit = true;      // direct heal, not a pure HoT
             break;
         case SPELL_EFFECT_INTERRUPT_CAST:
             AddKind(spec, EffectKind::Interrupt);
@@ -184,7 +186,24 @@ void AbilityBook::Build(Player* owner, std::span<AbilityDecl const> decls)
         for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
             DeriveEffect(spec, owner, i);
 
+        // R13 gap: a handful of builders award their combo point from a
+        // hardcoded family-flag branch in Spell::EffectWeaponDmg, NOT a
+        // SPELL_EFFECT_ADD_COMBO_POINTS effect — so DeriveEffect above sees
+        // nothing and the beam prices them as zero-CP attacks. The one in
+        // the rogue kit is Hemorrhage (SPELLFAMILY_ROGUE, flag[0] 0x2000000),
+        // which is WHY it lost to Sinister Strike: no CP credit AND it out-
+        // hits SS. Mirror the core's authority so Hemo prices as the +1-CP
+        // builder it is. (Mutilate's per-hand grant joins when a kit needs it.)
+        if (!spec.grantsComboPoints && info->SpellFamilyName == SPELLFAMILY_ROGUE
+            && (info->SpellFamilyFlags[0] & 0x2000000))
+            spec.grantsComboPoints = 1;
+
         spec.mechanicMask = info->GetAllEffectsMechanicMask();
+        // "Removed by any damage" — the true soft-CC test (Blind/Sap/Gouge/
+        // Poly/Fear set it, stuns/roots do not). Keyed off the aura interrupt
+        // flag, not the mechanic field, so aura-only CC (Blind = confuse aura,
+        // no mechanic) is correctly classed breakable.
+        spec.breaksOnDamage = (info->AuraInterruptFlags & AURA_INTERRUPT_FLAG_TAKE_DAMAGE) != 0;
         spec.drGroup = uint8(GetDiminishingReturnsGroupForSpell(info, false));
         spec.school = info->GetSchoolMask();
         spec.powerType = Powers(info->PowerType);
@@ -282,6 +301,18 @@ void AbilityBook::Build(Player* owner, std::span<AbilityDecl const> decls)
 
     LOG_DEBUG("arenabots", "book: built {} specs for {} ({} decls, spellbook {})",
         _specs.size(), owner->GetName(), decls.size(), _spellbookSize);
+
+    // TEMP book dump — one line per spec so we can see exactly what made it
+    // into the book (spellId, resolved rank, combo grant, damage kind). Cost
+    // breakdown too: cost= is the cached spec value; mc/mcp are the raw DBC
+    // fields; live= recomputes CalcPowerCost against the bot RIGHT NOW; maxE
+    // is live energy max — together they say WHY an energy cost reads 0.
+    for (AbilitySpec const& s : _specs)
+        LOG_INFO("arenabots", "BOOK-DUMP {} decl={} spell={} cp={} dmg={} host={} cc={} snare={:.2f} healRed={:.2f} disarm={}",
+            owner->GetName(), s.decl ? s.decl->spellIdR1 : 0, s.spellId,
+            s.grantsComboPoints, s.HasKind(EffectKind::Damage) ? 1 : 0,
+            s.hostile ? 1 : 0, s.HasKind(EffectKind::CC) ? 1 : 0,
+            s.snarePct, s.healReductionPct, s.disarms ? 1 : 0);
 }
 
 AbilitySpec const* AbilityBook::SpecFor(uint32 spellIdR1) const
@@ -474,7 +505,7 @@ char const* CheckT2(AbilitySpec const& spec, Player* self, Unit* target, Percept
 // The DBC aura gates (Weakened Soul blocking PW:Shield is
 // ExcludeTargetAuraSpell = 6788 — data, not even a script). Split from
 // positional T2 so self-casts get them too.
-// B16/Mike: the same gates as CLOCKS — seconds until they open (0 = open
+// B16: the same gates as CLOCKS — seconds until they open (0 = open
 // now). Blocking-aura gates count down with the aura; required-aura gates
 // have no ETA and return the NEVER sentinel. The engine folds this into
 // the snapshot so a gated cast stays a candidate ("renew unlocks in 2.6s
@@ -506,8 +537,12 @@ float AuraGateRemainingSec(AbilitySpec const& spec, Player* self, Unit* target)
         // warriors' Rend result=134 refusals). By-caster read: another
         // priest's SW:P never gates mine. Absorb spells are EXEMPT
         // (B18): overwriting a part-eaten shield is legal and worth the
-        // absorb delta — only Weakened Soul gates it.
-        if (spec.info->GetMaxDuration() > 0 && !spec.HasKind(EffectKind::Absorb))
+        // absorb delta — only Weakened Soul gates it. Direct-hit spells are
+        // EXEMPT too: Hemorrhage is a weapon strike carrying a debuff rider,
+        // so re-pressing lands full damage + a combo point (the refresh is a
+        // bonus, and the core never refuses the recast) — only pure DoT/HoT
+        // spells (SW:P/Rend/Renew/Garrote) lose value when clipped early.
+        if (spec.info->GetMaxDuration() > 0 && !spec.HasKind(EffectKind::Absorb) && !spec.directHit)
             if (Aura* aura = target->GetAura(spec.spellId, self->GetGUID()))
                 gate = std::max(gate, float(std::max(0, aura->GetDuration())) / 1000.0f);
     }

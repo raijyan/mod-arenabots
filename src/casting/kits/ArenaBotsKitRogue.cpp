@@ -62,7 +62,7 @@
  * headline blocked items (poisons + bandages + the item trinket = the
  * item lane R8/R5; Distract = ground-target R10) and the off-doctrine
  * exclusions (Slice and Dice / Rupture / Expose Armor / Feint, plus
- * every Assassination/Combat off-spec ability Katalina happens to
+ * every Assassination/Combat off-spec ability the drill rogue happens to
  * carry) live there — read the table, not this comment, for the full
  * ledger.
  */
@@ -75,6 +75,7 @@
 #include "SharedDefines.h"
 #include "SpellAuraDefines.h"
 #include "SpellAuras.h"
+#include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "Unit.h"
 
@@ -97,6 +98,7 @@ namespace
     constexpr uint32 SPELL_HEMORRHAGE_R1 = 16511;
     constexpr uint32 SPELL_SINISTER_STRIKE_R1 = 1752;
     constexpr uint32 SPELL_EVISCERATE_R1 = 2098;
+    constexpr uint32 SPELL_SLICE_AND_DICE_R1 = 5171;
     constexpr uint32 SPELL_DEADLY_THROW_R1 = 26679;
     constexpr uint32 SPELL_SHIV = 5938;
     constexpr uint32 SPELL_FAN_OF_KNIVES = 51723;
@@ -134,7 +136,6 @@ namespace
     constexpr float BLIND_TTD_SEC = 4.0f;               // §9: Blind is the priciest rung — last
     constexpr float EXECUTE_HP_FRAC = 0.35f;            // Dirty Deeds: sub-35 is the execute window
     constexpr uint32 POOL_RESERVE_ENERGY = 45;          // §6: Kick 25 + margin, always affordable
-    constexpr uint32 WINDOW_ENERGY = 90;                // §8 entry: never Dance under 90
     constexpr float DANCE_REACH_YD = 10.0f;             // §8: a Dance without the target in reach is air
     constexpr float HEALER_DEADZONE_YD = 30.0f;         // §8.3: healer LoS'd/far = controlled enough (interim)
     constexpr float SAP_SCAN_YD = 30.0f;                // sap is an intercept, not a chase (§5)
@@ -210,10 +211,14 @@ namespace
         return focus && ctx.view->truth ? ctx.view->truth->Track(focus) : nullptr;
     }
 
+    bool InDance(Player const* self)
+    {
+        return self && (self->GetShapeshiftForm() == FORM_SHADOW_DANCE || self->HasAura(SPELL_SHADOW_DANCE));
+    }
+
     bool InStealthOrDance(KitContext const& ctx)
     {
-        ShapeshiftForm const form = ctx.self->GetShapeshiftForm();
-        return form == FORM_STEALTH || form == FORM_SHADOW_DANCE;
+        return ctx.self->HasStealthAura() || ctx.self->GetShapeshiftForm() == FORM_STEALTH || InDance(ctx.self);
     }
 
     // §1's first hard rule: never land damage on a target under CC that
@@ -235,14 +240,15 @@ namespace
     // seconds ARE the value.
     char const* PooledEnough(KitContext const& ctx)
     {
-        if (ctx.self->GetShapeshiftForm() == FORM_SHADOW_DANCE)
+        if (InDance(ctx.self))
             return nullptr;
         UnitTrack const* focus = FocusTrack(ctx);
         if (focus && focus->alive && focus->healthPct <= EXECUTE_HP_FRAC)
             return nullptr;
         if (!ctx.spec)
             return nullptr;
-        int32 const after = int32(ctx.self->GetPower(POWER_ENERGY)) - int32(ctx.spec->powerCost);
+        int32 const liveCost = ctx.spec->info ? ctx.spec->info->CalcPowerCost(ctx.self, ctx.spec->school) : int32(ctx.spec->powerCost);
+        int32 const after = int32(ctx.self->GetPower(POWER_ENERGY)) - liveCost;
         return after >= int32(POOL_RESERVE_ENERGY) ? nullptr : "pooling";
     }
 
@@ -447,10 +453,9 @@ namespace
 
     // ---- the interrupt/peel escalation (§6/§9) — cheap before Blind ----
 
-    // §6 the healer lock: Kick real casts only — oracle cast-state means
-    // fake-casts don't exist for us (current drill bots don't juke; the
-    // completion − ε hold and heal-school preference are H10's family,
-    // R12). Target: the casting enemy nearest completion.
+    // Gladiator Kick Timing:
+    //  1. Channeled spells (Penance, Evocation, Drain Soul) -> Kick IMMEDIATELY on tick 0.
+    //  2. Hard-cast spells (Greater Heal, Mana Burn) -> Hold Kick until near completion (<400ms) to prevent juking.
     ObjectGuid KickVictimGuid(KitContext const& ctx)
     {
         Perception const* truth = ctx.view->truth;
@@ -461,10 +466,19 @@ namespace
         uint32 bestRemain = 0xFFFFFFFF;
         for (UnitTrack const& enemy : truth->OpponentsOf(ctx.team))
         {
-            if (!enemy.alive || !enemy.castingNow || enemy.castRemainMs >= bestRemain)
+            if (!enemy.alive || !enemy.castingNow)
                 continue;
-            bestRemain = enemy.castRemainMs;
-            best = enemy.guid;
+
+            // PRIORITY 1: Channeled spells deliver value immediately -> Kick on tick 0
+            if (enemy.castChanneled)
+                return enemy.guid;
+
+            // PRIORITY 2: Hard casts -> Kick near end of cast (<700ms) to ensure hit before completion
+            if (enemy.castRemainMs <= 700 && enemy.castRemainMs < bestRemain)
+            {
+                bestRemain = enemy.castRemainMs;
+                best = enemy.guid;
+            }
         }
         return best;
     }
@@ -554,20 +568,32 @@ namespace
         return DismantleVictimGuid(ctx);
     }
 
-    // §4 Blind, the last rung: 2-minute defensive stop on the killer.
-    // The scripted full-duration healer hold inside kill windows and
-    // the trinket-pull pricing (meta-rule 2's purchases) are window-
-    // scheduler material (R6/R7); shared fear DR with the priest's
-    // Scream rides Directive.ccDrSchool when the team brain arrives.
+    // Gladiator Blind Discipline:
+    // Blind is a 10-second non-damage-breaking CC used for 2nd-target control, forcing trinkets,
+    // or executing a 1v1 Restealth Reset. HARD VETO on casting Blind if auto-attacks, bleeds, or active
+    // damage are landing on the target (which breaks Blind instantly).
     char const* BlindUsable(KitContext const& ctx)
     {
+        ObjectGuid const focus = HostileFocusGuid(ctx);
+        Unit* focusUnit = ObjectAccessor::GetUnit(*ctx.self, focus);
+        if (focusUnit)
+        {
+            // HARD VETO: Veto Blind if focus is taking periodic damage / bleeds or if in active melee 1v1 combat
+            if (focusUnit->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE))
+                return "veto-focus-dots";
+        }
+
         UnitTrack const* self = SelfTrack(ctx);
         if (!self || self->ttdSec > BLIND_TTD_SEC)
             return "not-dying";
+
+        // Only Blind a secondary harasser or un-damaged threat
         ObjectGuid const victim = NearestHarasserGuid(ctx, 30.0f);
         if (!victim)
             return "no-threat";
         Unit* target = ObjectAccessor::GetUnit(*ctx.self, victim);
+        if (target && target->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE))
+            return "veto-victim-dots";
         if (char const* reason = DrLegal(ctx, target))
             return reason;
         return ModelUsable(ctx, victim);
@@ -575,6 +601,12 @@ namespace
 
     ObjectGuid BlindTarget(KitContext const& ctx)
     {
+        if (ctx.directive && ctx.directive->ccAssignment)
+        {
+            UnitTrack const* ccTrack = ctx.view->truth ? ctx.view->truth->Track(ctx.directive->ccAssignment) : nullptr;
+            if (ccTrack && ccTrack->alive && !ccTrack->ccd && ctx.self->GetExactDist2d(&ccTrack->pos) <= 30.0f)
+                return ctx.directive->ccAssignment;
+        }
         return NearestHarasserGuid(ctx, 30.0f);
     }
 
@@ -597,20 +629,32 @@ namespace
         auto sappable = [&](ObjectGuid guid) -> bool
         {
             UnitTrack const* track = truth->Track(guid);
-            if (!track || !track->alive || track->ccd)
+            if (!track || !track->alive)
                 return false;
             if (ctx.self->GetExactDist2d(&track->pos) > SAP_SCAN_YD)
                 return false;
             Unit* unit = ObjectAccessor::GetUnit(*ctx.self, guid);
-            return unit && !unit->IsInCombat();
+            if (!unit || unit->IsInCombat())
+                return false;
+
+            // Gladiator Re-Sap Protocol:
+            // Allow Re-Sap if target is currently Sapped BUT has Power Word: Shield active that needs more time to bleed off
+            if (track->ccd && track->ccdRemainingMs > 1000)
+            {
+                if (!unit->HasAuraType(SPELL_AURA_SCHOOL_ABSORB))
+                    return false; // Already sapped and no shield left to bleed
+            }
+            return true;
         };
 
         if (ctx.directive && ctx.directive->ccAssignment
             && sappable(ctx.directive->ccAssignment))
             return ctx.directive->ccAssignment;
 
-        // The mirror war first (§5: winning the stealth hunt decides the
-        // match), then the fattest mana pool, then anyone legal.
+        // Gladiator Sap Priority:
+        //  1. Enemy stealthers (stealth hunt mirror war)
+        //  2. Out-of-combat target with Power Word: Shield / Absorb aura (Sap or Re-Sap to bleed off shield)
+        //  3. Enemy Healer / CC directive target
         ObjectGuid fallback;
         for (UnitTrack const& enemy : truth->OpponentsOf(ctx.team))
         {
@@ -618,6 +662,11 @@ namespace
                 continue;
             if (enemy.stealthed)
                 return enemy.guid;
+
+            Unit* unit = ObjectAccessor::GetUnit(*ctx.self, enemy.guid);
+            if (unit && unit->HasAuraType(SPELL_AURA_SCHOOL_ABSORB))
+                return enemy.guid; // Sap / Re-Sap shielded target OOC!
+
             if (!fallback)
                 fallback = enemy.guid;
         }
@@ -655,47 +704,24 @@ namespace
         return ModelUsable(ctx, focus);
     }
 
-    // §5: Garrote is NOT the default opener — "any caster -> Garrote"
-    // was far too blunt (Mike). Its whole value is the 3s SILENCE, and
-    // a silence only buys an opener when there is a cast to deny; the
-    // bleed is small and — the decisive point — it leaves the target
-    // FREE TO MOVE. A control rogue's job is to hold the kill target
-    // STILL so the team can land on it: Cheap Shot -> Kidney is ~10s of
-    // the target standing in place, worth far more to a 3-DPS cleave
-    // with position-struggling members (a hunter that can't hold attack
-    // range) than a DoT on a target that keeps kiting. So Cheap Shot is
-    // the default control opener (ABOVE this entry now) and Garrote is a
-    // reactive silence: it fires only on a target ACTIVELY casting
-    // (stealth/Dance-gated, so this is a from-shadow silence, not a
-    // Kick). The comp-dependent opener-Garrote nuance the guide sanctions
-    // for RMP (silence-DR economy, saving opener-stun DR for a scripted
-    // Dance, bleed to deny restealth) needs the team brain / comp read —
-    // R18. Behind-only stays model-derived.
-    char const* GarroteUsable(KitContext const& ctx)
+    // PLACEHOLDER (revisit on the lvl-70/80 dev instance).
+    // Garrote's real value is its 3s SILENCE — but that is a level-61 WotLK
+    // mechanic, so it never fires on the level-60 drill bots (verified live:
+    // the priest cast PW:Shield + Penance straight through a full Garrote).
+    // Deployed sub-61 it is a fake interrupt / off-spec out-of-stealth bleed
+    // that just burns a global a Kick should take. We can't program or test
+    // the silence tooling (Vanish -> Garrote openers, silence-lock a caster)
+    // until Mike stands up a 70/80 dev clone, so Garrote is parked: this
+    // predicate hard-refuses, AND the engine's decl row is commented out so
+    // the beam never enumerates it either. Un-park both when the silence is
+    // real on the test server.
+    char const* GarroteUsable(KitContext const& /*ctx*/)
     {
-        ObjectGuid const focus = HostileFocusGuid(ctx);
-        if (!focus)
-            return "no-focus";
-        UnitTrack const* track = FocusTrack(ctx);
-        if (!track || !track->castingNow)
-            return "no-cast";
-        if (char const* reason = RogueFireGuard(ctx, focus))
-            return reason;
-        if (char const* reason = ModelUsable(ctx, focus))
-            return reason;
-        return DrLegal(ctx, ObjectAccessor::GetUnit(*ctx.self, focus));
+        return "placeholder-needs-lvl70-silence";
     }
 
-    // §5: THE default opener, full stop — on casters too (Mike). Its
-    // 4s stun opens into Kidney for ~10s of the target STANDING STILL,
-    // and a held target is what lets a 3-DPS cleave (and a hunter that
-    // can't hold attack range) actually land — worth far more than
-    // Garrote's bleed on a free-moving target. Own DR lane (opener
-    // stuns DR only with themselves/Pounce — §3 rule 1); the overlap
-    // guard makes the CS → builders → Kidney chain emerge instead of
-    // stun-on-stun waste. It is above Garrote in the table so the
-    // control opener wins by default; the engine needs the matching
-    // control-value fix to pick it on the beam path (R18).
+    // §5: THE default opener.
+    // 4s stun opens into Kidney for ~10s of the target STANDING STILL.
     char const* CheapShotUsable(KitContext const& ctx)
     {
         ObjectGuid const focus = HostileFocusGuid(ctx);
@@ -704,11 +730,23 @@ namespace
         UnitTrack const* track = FocusTrack(ctx);
         if (track && track->ccd && track->ccdRemainingMs > STUN_OVERLAP_MS)
             return "stunned";
+
+        // GLADIATOR SAP & SHIELD HOLD DISCIPLINE:
+        // Do NOT Cheap Shot an OOC target that has Power Word: Shield active!
+        // Hold stealth during Sap / Re-Sap while the shield duration bleeds off.
+        Unit* targetUnit = ObjectAccessor::GetUnit(*ctx.self, focus);
+        if (targetUnit && targetUnit->HasAuraType(SPELL_AURA_SCHOOL_ABSORB))
+        {
+            Unit::AuraEffectList const& absorbs = targetUnit->GetAuraEffectsByType(SPELL_AURA_SCHOOL_ABSORB);
+            if (!absorbs.empty() && absorbs.front()->GetBase() && absorbs.front()->GetBase()->GetDuration() > 500)
+                return "holding-for-shield-expire";
+        }
+
         if (char const* reason = RogueFireGuard(ctx, focus))
             return reason;
         if (char const* reason = ModelUsable(ctx, focus))
             return reason;
-        return DrLegal(ctx, ObjectAccessor::GetUnit(*ctx.self, focus));
+        return DrLegal(ctx, targetUnit);
     }
 
     // §5/§8: Ambush is NOT the cold opener. On a control rogue (and on
@@ -740,7 +778,7 @@ namespace
             return reason;
         UnitTrack const* track = FocusTrack(ctx);
         bool const teamBurst = track && track->ccd;
-        if (ctx.self->GetShapeshiftForm() != FORM_SHADOW_DANCE && !teamBurst)
+        if (!InDance(ctx.self) && !teamBurst)
             return "opener-control";
         return ModelUsable(ctx, focus);
     }
@@ -763,8 +801,13 @@ namespace
             return "stealth-free-opener";
         if (char const* reason = ModelT1(ctx))
             return reason;
-        if (ctx.self->GetPower(POWER_ENERGY) < WINDOW_ENERGY)
-            return "pooling";
+        // NO energy gate on Dance (Mike): the burst phase is the burst phase —
+        // one point short of some pool target must NOT veto the whole window we
+        // spent the pool building (she'd blow it dumping filler at 89 energy).
+        // The Disc priest even leaves her ~12 energy short of other targets. She
+        // Dances and does the highest available damage; the ~10s window regens
+        // ~100 energy for the Ambushes anyway. WHEN to Dance is the engine's
+        // BURST_ENABLER value (focus locked + burst phase), not an energy floor.
 
         UnitTrack const* focus = FocusTrack(ctx);
         if (!focus || !focus->alive)
@@ -946,7 +989,7 @@ namespace
     // and Sinister Strike (level-1, frontal, no positional gate) is the
     // only thing keeping combo points flowing when she can't get behind.
     // So it is NOT hard-gated on Hemorrhage's absence (that coupling
-    // breaks the instant the level curve moves — Mike's call): it simply
+    // breaks the instant the level curve moves): it simply
     // sits BELOW Backstab and Hemorrhage in table/decl order, so a rogue
     // who knows Hemo prefers it by priority/value while SS stays a
     // structural floor that never disappears. On the ENGINE path SS is
@@ -1031,12 +1074,31 @@ namespace
         return ModelT1(ctx);
     }
 
+    // §4 Slice and Dice: +40% attack speed throughput buff maintained after opener stunlock.
+    char const* SliceAndDiceUsable(KitContext const& ctx)
+    {
+        if (!ctx.self->IsInCombat() || InStealthOrDance(ctx))
+            return "out-of-combat-or-stealth";
+        ObjectGuid const focus = HostileFocusGuid(ctx);
+        if (!focus)
+            return "no-focus";
+        if (ctx.self->GetComboPoints(focus) < 1)
+            return "cp-low";
+        Unit::AuraEffectList const& haste = ctx.self->GetAuraEffectsByType(SPELL_AURA_MOD_MELEE_HASTE);
+        if (!haste.empty() && haste.front()->GetBase() && haste.front()->GetBase()->GetDuration() > 2000)
+            return "snd-active";
+        if (char const* reason = RogueFireGuard(ctx, focus))
+            return reason;
+        return ModelUsable(ctx, focus);
+    }
+
     // Priority = table order (legacy walk top-down; the engine reads it
     // only as a tie-break prior). Reflex block first, then the
     // interrupt/peel escalation priced cheap-to-expensive, openers,
     // windows, mobility, finishers, builders, posture.
     KitEntry const ROGUE[] =
     {
+        { "Stealth",            SPELL_STEALTH_R1,           &StealthUsable,        &SelfTarget,          0 },
         { "EveryManForHimself", SPELL_EMFH,                 &EmfhUsable,           &SelfTarget,          KIT_ALLOW_WHILE_STUNNED },
         { "CloakOfShadows",     SPELL_CLOAK_OF_SHADOWS,     &CloakUsable,          &SelfTarget,          0 },
         { "Evasion",            SPELL_EVASION_R1,           &EvasionUsable,        &SelfTarget,          0 },
@@ -1056,6 +1118,7 @@ namespace
         { "ShadowDance",        SPELL_SHADOW_DANCE,         &ShadowDanceUsable,    &SelfTarget,          0 },
         { "Shadowstep",         SPELL_SHADOWSTEP,           &ShadowstepUsable,     &HostileFocusTarget,  0 },
         { "KidneyShot",         SPELL_KIDNEY_SHOT_R1,       &KidneyShotUsable,     &HostileFocusTarget,  0 },
+        { "SliceAndDice",       SPELL_SLICE_AND_DICE_R1,    &SliceAndDiceUsable,   &SelfTarget,          0 },
         { "Eviscerate",         SPELL_EVISCERATE_R1,        &EviscerateUsable,     &HostileFocusTarget,  0 },
         { "DeadlyThrow",        SPELL_DEADLY_THROW_R1,      &DeadlyThrowUsable,    &HostileFocusTarget,  0 },
         { "Shiv",               SPELL_SHIV,                 &ShivUsable,           &HostileFocusTarget,  0 },
@@ -1063,10 +1126,9 @@ namespace
         { "Hemorrhage",         SPELL_HEMORRHAGE_R1,        &HemorrhageUsable,     &HostileFocusTarget,  0 },
         { "SinisterStrike",     SPELL_SINISTER_STRIKE_R1,   &SinisterStrikeUsable, &HostileFocusTarget,  0 },
         { "FanOfKnives",        SPELL_FAN_OF_KNIVES,        &FanOfKnivesUsable,    &SelfTarget,          KIT_PBAOE_SCAN_BOTH_SLOTS },
-        { "Stealth",            SPELL_STEALTH_R1,           &StealthUsable,        &SelfTarget,          0 },
     };
 
-    // GATE 5 model layer — one line per ability, 26 decls (32-window).
+    // GATE 5 model layer — one line per ability, 27 decls (32-window).
     // STEALTH LEADS: the engine's doctrine-posture camp is the FIRST
     // Posture-kind spec in book order, and Shadow Dance is also a
     // Posture (both apply MOD_SHAPESHIFT) — a Dance-led book never
@@ -1078,11 +1140,19 @@ namespace
     { // name                  rank-1                       roles                              semantics
         { "Stealth",            SPELL_STEALTH_R1,           ROLE_POSTURE,                     0 },
         { "CheapShot",          SPELL_CHEAP_SHOT,           ROLE_OPENER | ROLE_CC,            0 },
-        { "Garrote",            SPELL_GARROTE_R1,           ROLE_CC | ROLE_INTERRUPT,         0 },
+        // Garrote PARKED (placeholder): its silence is a lvl-61 mechanic that
+        // never fires on the 60 bots, so out here it is only an off-spec bleed
+        // the engine kept picking as filler. Re-enable when programming the
+        // silence tooling on the 70/80 dev instance. See GarroteUsable above.
+        // { "Garrote",         SPELL_GARROTE_R1,           ROLE_CC | ROLE_INTERRUPT,         0 },
         { "Ambush",             SPELL_AMBUSH_R1,            ROLE_OPENER | ROLE_BURST,         0 },
         { "Backstab",           SPELL_BACKSTAB_R1,          ROLE_SUSTAIN,                     0 },
         { "Hemorrhage",         SPELL_HEMORRHAGE_R1,        ROLE_SUSTAIN,                     0 },
         { "SinisterStrike",     SPELL_SINISTER_STRIKE_R1,   ROLE_SUSTAIN,                     0 },
+        // SnD is a sustained OFFENSIVE self-buff, not "protective" — the engine
+        // maintains it via the generic combo-point-self-buff detection (Mike's
+        // SnD law), so it carries no maintain semantic here.
+        { "SliceAndDice",       SPELL_SLICE_AND_DICE_R1,    ROLE_SUSTAIN | ROLE_RESOURCE | ROLE_BURST, 0 },
         { "Eviscerate",         SPELL_EVISCERATE_R1,        ROLE_BURST | ROLE_CLOSER,         0 },
         { "KidneyShot",         SPELL_KIDNEY_SHOT_R1,       ROLE_CC | ROLE_PEEL,              0 },
         { "Kick",               SPELL_KICK,                 ROLE_INTERRUPT,                   0 },

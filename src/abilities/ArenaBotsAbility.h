@@ -11,8 +11,8 @@
  *
  *   AbilityDecl — hand-authored, ONE line per ability, in the class kit
  *                 file. Only two facts are irreducibly human: roles (intent
- *                 — DBC knows Psychic Scream fears, it cannot know Mike
- *                 uses it as a PEEL) and the handful of semantics bits for
+ *                 — DBC knows Psychic Scream fears, it cannot know we
+ *                 use it as a PEEL) and the handful of semantics bits for
  *                 facts implemented as core spell SCRIPTS, not DBC data.
  *
  *   AbilitySpec — derived once per bot at book build from SpellInfo + the
@@ -83,7 +83,15 @@ enum SemMask : uint32
 
     // Offensive filler sharing the heal school (finding 134): a kick
     // caught mid-cast locks the heals too — interruptRisk prices it.
-    SEM_HEAL_LOCKOUT_RISK = 0x08
+    SEM_HEAL_LOCKOUT_RISK = 0x08,
+
+    // Proactive protective self-maintenance: a self-buff worth KEEPING UP
+    // against a present threat as cheap insurance (disc PW:Shield on CD,
+    // Renew rolling), not just cast reactively when dying. EvalAction credits
+    // it (utility term) only while the buff is DOWN on self and a live foe
+    // exists — up once, zero until consumed/expired, so it refreshes on CD
+    // rather than every tick.
+    SEM_MAINTAIN_PROTECTIVE = 0x10
 };
 
 // hand-authored: ONE line per ability in the class kit file.
@@ -125,6 +133,12 @@ struct AbilitySpec
     uint8 kindCount = 0;
 
     uint64 mechanicMask = 0;
+    // Breaks on any damage (Blind/Sap/Gouge/Poly/Fear carry the core's
+    // AURA_INTERRUPT_FLAG_TAKE_DAMAGE; stuns do not). The authoritative
+    // "soft CC" signal — the mechanic field alone misses aura-only CC like
+    // Blind (confuse aura, mechanic 0), which then read as a HARD lockdown and
+    // got spent as freelance control on the kill target, breaking in 0.4s.
+    bool breaksOnDamage = false;
     uint8 drGroup = 0;                  // DiminishingGroup
     SpellSchoolMask school = SPELL_SCHOOL_MASK_NORMAL;
     Powers powerType = POWER_MANA;
@@ -157,6 +171,14 @@ struct AbilitySpec
     // W10-lite (run 14): on-next-swing rider (Heroic Strike) — pressing
     // arms the NEXT swing; re-pressing before it lands is worth zero.
     bool onNextSwing = false;
+    // The cast delivers a DIRECT on-hit payload (school/weapon damage or a
+    // direct heal), as opposed to a pure periodic/aura spell. Hemorrhage is
+    // a weapon strike that merely CARRIES a debuff rider — refreshing it
+    // early re-lands full damage + a combo point and the core never refuses
+    // it, so the standing-own-aura refresh gate (which rightly protects a
+    // pure DoT/HoT like SW:P/Rend/Renew/Garrote from being clipped) must NOT
+    // apply. Set for the direct damage/heal effect types in DeriveEffect.
+    bool directHit = false;
     // Run 15 (101 Overpower refusals riding the backoff): the combo-
     // point requirement — perfect-info readable (dodge grants points on
     // the victim), lifted by TfB-class IGNORE_AURASTATE procs.
@@ -233,6 +255,12 @@ struct Projection
     float dmgLo = 0.0f;
     float dmgHi = 0.0f;
     float critChance = 0.0f;
+    // P(land) for a melee special — 1 minus miss+dodge+parry+mechanic-resist,
+    // mirrored from the core's MeleeSpellHitResult (front/behind, can't-avoid-
+    // while-casting/stunned). 1.0 for always-hit / non-melee spells. The
+    // ENGINE scales killProgress and CC value by it so a finisher accounts for
+    // its whiff risk (a 5-CP Kidney that dodges is a wasted ~20s cooldown).
+    float landProb = 1.0f;
     float healLo = 0.0f;
     float healHi = 0.0f;
     float absorb = 0.0f;

@@ -59,7 +59,7 @@ public:
     // Match lifecycle (BrainMgr): fix a bot's standing directive + side. The
     // drill sets roles once; TeamPlay stays a no-op until gate 5.
     void AssignRole(ObjectGuid guid, Objective objective, ObjectGuid focus, TeamId team,
-                    ChaseStyle chaseStyle = ChaseStyle::DIRECT);
+                    ChaseStyle chaseStyle = ChaseStyle::DIRECT, float aggression = 0.0f);
     [[nodiscard]] std::vector<ObjectGuid> ControlledGuids() const;
 
     // The per-match replay recorder (doctrine §6: numbers, not vibes).
@@ -82,6 +82,13 @@ public:
     [[nodiscard]] bool IsControlled(ObjectGuid guid) const { return _roster.contains(guid); }
     [[nodiscard]] bool Empty() const { return _roster.empty(); }
 
+    // Set when the arena ended from inside this brain's own Update (a
+    // controlled bot landed the killing blow). BrainMgr defers the teardown
+    // to the next safe tick; meanwhile the brain must stop ticking so it
+    // does not touch a roster that is about to be torn down.
+    void MarkRetiring() { _retiring = true; }
+    [[nodiscard]] bool IsRetiring() const { return _retiring; }
+
 private:
     void Think();
     void ThinkOrbit(Player* bot, BotOrder& order) const;
@@ -92,6 +99,7 @@ private:
     uint32 _tickMs = 100;
     uint32 _timer = 0;
     uint32 _tickNo = 0;
+    bool _retiring = false;
     Roster _roster;
 
     // B14 instrumentation: per-player loss-of-control transitions logged

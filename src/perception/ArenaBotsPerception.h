@@ -65,12 +65,20 @@ struct UnitTrack
     float vy = 0.0f;
     float runSpeed = 7.0f;
     float healthPct = 1.0f;
+    float maxHealth = 1.0f;     // Stage A: absolute max HP, so the absorb pool normalises to a fraction of eHP
     bool alive = true;
     bool ccd = false;           // feared/stunned/confused — cannot pursue or act right now
     uint32 ccdRemainingMs = 0;  // the CC clock: longest fear/stun/confuse aura remaining
+    uint32 ccdMaxMs = 0;        // TEMP (overlap probe): applied max duration of that aura
+    uint32 ccdSpellId = 0;      // TEMP (overlap probe): its spell id
+    uint32 ccdBaseMs = 0;       // TEMP (overlap probe): SpellInfo DBC base duration
+    uint32 ccdDrLevel = 0;      // TEMP (overlap probe): DR level on target for its group
     bool ccdBreakable = false;  // R14: that CC breaks on damage (fear/knockout/poly/sap mechanics)
     bool castingNow = false;    // a generic (hard) cast is in progress — the kick target signal
     uint32 castRemainMs = 0;    // B20: its remaining time — the kick's real window
+    bool castChanneled = false; // kick poker: a channel ticks from t=0 (kick on
+                                // sight) vs a hard cast that pays off at the end
+                                // (hold the kick late so a juke can't bait it)
     // W8/P7: cast IDENTITY — what is being cast and at whom. Feeds the
     // reflect play, landed-only dispels, swap detection, and per-school
     // kick pricing (four doctrines asked for these two fields).
@@ -108,17 +116,45 @@ struct UnitTrack
     // the full per-category clock.
     bool hasItemBreak = false;
 
+    // Stage A (ttk-mitigation-and-control-design.md) — the enemy mitigation
+    // model that feeds the eHP/TTK clock. A1: seconds until this unit's next
+    // ROLE_SURVIVAL defensive comes online (Pain Suppression / Shield Wall /
+    // Deterrence / Ice Block), the survival-side twin of answerReadyInSec —
+    // "when can he blunt my kill" beside "when can he break my CC". A2: the
+    // STANDING mitigation live on this unit right now, read off its auras:
+    // a flat absorb pool, a combined damage-reduction fraction, and the
+    // remaining duration of a broad (all-school) damage immunity. eHP =
+    // hp + defAbsorb; a fresh shield/DR/immunity is what flips the engine
+    // from "commit for the kill" to "control / force the trade" (A4/B4).
+    float defenseReadyInSec = NEVER_SEC;
+    float defAbsorb = 0.0f;         // summed SCHOOL_ABSORB pool (flat eHP above the bar)
+    float shieldExpirySec = 0.0f;   // longest remaining duration of the absorb (up to ~30s) — the "let it fall off" clock
+    float defDrPct = 0.0f;          // combined MOD_DAMAGE_PERCENT_TAKEN reduction, [0,1]
+    float defImmuneSec = 0.0f;      // remaining duration of a broad damage immunity (Ice Block / Divine Shield)
+    // The re-shield lockout (Weakened Soul): while it runs the target CANNOT
+    // refresh its absorb. This is what makes a shield BURNABLE vs STICKY — a
+    // shield broken inside this window leaves the target exposed AND locked
+    // out; a shield that outlives it gets a free, unkickable re-buffer. Read
+    // as a specific debuff clock (priest PW:Shield's twin); the general "recast
+    // gated by a lockout debuff" concept generalises later. Used by B4's
+    // break-in-the-lockout forcing value, not the A4 momentum ease.
+    float reshieldLockSec = 0.0f;
+
     // P4: the mana war — no layer could see power at all. Regen slope
     // and the enemy healer's burn curve build on these.
     Powers powerType = POWER_MANA;
     float powerPct = 1.0f;
     uint32 maxPower = 0;
 
-    // The death clock (Mike: scream value = seconds bought vs seconds to
+    // The death clock (scream value = seconds bought vs seconds to
     // live): NET health loss rate over a short window — heals count against
     // it, because net is what kills you.
     float dps = 0.0f;
     float ttdSec = 3600.0f;     // health / net dps; effectively-infinite when not dying
+    // Lock-then-burst: this unit has a heal in its book, so unmitigated burst
+    // on it is transient (healed back) unless it is stunned/silenced. Drives
+    // the kill-value heal-back discount.
+    bool canHeal = false;
 };
 
 class Perception

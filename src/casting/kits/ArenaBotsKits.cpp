@@ -16,6 +16,8 @@ namespace Arenabots
 {
 
 void RegisterKitHunter();
+void RegisterKitMage();
+void RegisterKitPaladin();
 void RegisterKitPriest();
 void RegisterKitRogue();
 void RegisterKitWarrior();
@@ -23,6 +25,8 @@ void RegisterKitWarrior();
 void RegisterAllKits()
 {
     RegisterKitHunter();
+    RegisterKitMage();
+    RegisterKitPaladin();
     RegisterKitPriest();
     RegisterKitRogue();
     RegisterKitWarrior();

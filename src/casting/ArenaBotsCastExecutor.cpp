@@ -9,6 +9,7 @@
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
+#include "Spell.h"
 #include "SpellAuraDefines.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -17,6 +18,37 @@
 
 namespace Arenabots
 {
+
+namespace
+{
+// Mirrors AbilitySpec::directHit (book derivation): the cast delivers a
+// DIRECT on-hit payload (school/weapon damage or a direct heal), not a pure
+// periodic. Hemorrhage is a weapon strike carrying a debuff rider, so the
+// no-clip refresh gate below must NOT hold it — re-pressing lands full
+// damage + a combo point and the core accepts the recast. Only pure DoT/HoT
+// spells (SW:P/Rend/Renew/Garrote) lose value when their ticks are clipped.
+bool SpellDeliversDirectHit(SpellInfo const* info)
+{
+    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+    {
+        switch (info->Effects[i].Effect)
+        {
+            case SPELL_EFFECT_SCHOOL_DAMAGE:
+            case SPELL_EFFECT_WEAPON_DAMAGE:
+            case SPELL_EFFECT_WEAPON_DAMAGE_NOSCHOOL:
+            case SPELL_EFFECT_WEAPON_PERCENT_DAMAGE:
+            case SPELL_EFFECT_NORMALIZED_WEAPON_DMG:
+            case SPELL_EFFECT_HEAL:
+            case SPELL_EFFECT_HEAL_PCT:
+            case SPELL_EFFECT_HEAL_MAX_HEALTH:
+                return true;
+            default:
+                break;
+        }
+    }
+    return false;
+}
+}
 
 void CastExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
 {
@@ -60,7 +92,7 @@ void CastExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
     if (!target)
         return;
 
-    // Mike (run-8 follow-up): NEVER clip a ticking aura. Orders may arm a
+    // Run-8 follow-up: NEVER clip a ticking aura. Orders may arm a
     // tick early (gate slack + pump), and the core happily accepts a
     // same-aura refresh — overwriting a Renew 10ms before expiry eats its
     // final tick to save 10ms. Non-absorb duration spells wait until OUR
@@ -95,6 +127,7 @@ void CastExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
     }
 
     if (info->GetMaxDuration() > 0 && !info->HasAura(SPELL_AURA_SCHOOL_ABSORB)
+        && !SpellDeliversDirectHit(info)
         && target->GetAura(order.cast.spellId, bot->GetGUID()))
         return;
 
@@ -142,11 +175,25 @@ void CastExecutor::Execute(Player* bot, BotOrder& order, FightLog& log)
         std::string line = Acore::StringFormat("CAST bot={} spell={} result={}",
             bot->GetName(), order.cast.spellId, uint32(result));
         // Run 16 (ally lane live): a non-self target is part of the
-        // decision — Mike's eyewitness was the only proof the shield
+        // decision — the tgt field below was the only proof the shield
         // went to the mate.
         if (order.cast.target && order.cast.target != bot->GetGUID())
             if (Unit* targetUnit = ObjectAccessor::GetUnit(*bot, order.cast.target))
+            {
                 line += Acore::StringFormat(" tgt={}", targetUnit->GetName());
+                // Kick poker visibility: when we land something on a caster,
+                // record HOW LATE into the bar it hit (hard cast) or that it
+                // was a channel (kick-on-sight) — the only way to read whether
+                // the poker is timing the kick or firing blind.
+                Spell* vc = targetUnit->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+                if (!vc)
+                    vc = targetUnit->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+                if (vc && targetUnit->HasUnitState(UNIT_STATE_CASTING))
+                    line += Acore::StringFormat(" victimCast={} rem={}ms chan={}",
+                        vc->GetSpellInfo()->Id,
+                        uint32(std::max(0, vc->GetCastTimeRemaining())),
+                        vc->GetSpellInfo()->IsChanneled() ? 1 : 0);
+            }
         LOG_INFO("arenabots", "{}", line);
         log.Event("CAST", line);
     }

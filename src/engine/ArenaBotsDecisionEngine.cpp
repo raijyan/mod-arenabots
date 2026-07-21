@@ -115,6 +115,31 @@ TermWeights WeightsFor(Objective objective)
     return w;
 }
 
+// The passive↔aggressive re-weight (design note Part 2). `a` in [-1,+1] biases
+// the CLOSED registry: aggressive ↑ kill / ccDenial-forcing / utility-pressure,
+// ↓ survival and resource-reserve (so cooldowns get spent); passive inverts it.
+// BOUNDED ENVELOPE, survival scaled but NEVER zeroed — an aggressive bot commits,
+// it does not suicide (P12's liveness discipline: forcing terms are discounted,
+// never vetoed). Objective sets the base intent (WeightsFor); aggression
+// modulates it, so the two compose multiplicatively.
+constexpr float AGGR_KILL_GAIN = 0.5f;   // a=+1 → kill weight ×1.5
+constexpr float AGGR_CC_GAIN   = 0.5f;   // a=+1 → ccDenial/forcing weight ×1.5
+constexpr float AGGR_UTIL_GAIN = 0.4f;   // a=+1 → utility/pressure weight ×1.4
+constexpr float AGGR_SURV_GIVE = 0.5f;   // a=+1 → survival weight ×0.5 (floored by the clamp, never 0)
+constexpr float AGGR_RES_GIVE  = 0.5f;   // a=+1 → resource/reserve cost weight ×0.5 → commit
+
+void ApplyAggression(TermWeights& w, float a)
+{
+    a = std::clamp(a, -1.0f, 1.0f);
+    if (a == 0.0f)
+        return;                             // exact identity — neutral bots don't drift
+    w.kill *= 1.0f + a * AGGR_KILL_GAIN;
+    w.cc   *= 1.0f + a * AGGR_CC_GAIN;
+    w.util *= 1.0f + a * AGGR_UTIL_GAIN;
+    w.surv *= 1.0f - a * AGGR_SURV_GIVE;    // a∈[-1,1] ⇒ ×[0.5, 1.5]; bounded, never zeroed
+    w.res  *= 1.0f - a * AGGR_RES_GIVE;     // lower cost weight ⇒ discount spend + reserve breach (line ~1038)
+}
+
 float Weighted(TermBreakdown const& t, TermWeights const& w)
 {
     return t.selfSurvival * w.surv + t.killProgress * w.kill + t.ccDenial * w.cc
@@ -150,6 +175,28 @@ AbilitySpec const* SpecByResolved(AbilityBook const& book, uint32 spellId)
         if (spec.spellId == spellId)
             return &spec;
     return nullptr;
+}
+
+// Is the foe mid-cast on a HEAL? Lifts the Kidney CP floor — a stun that stops
+// a heal is worth spending at any CP (the interrupt, not the stun length, is
+// the value). Reads the perceived cast spell (foe.castSpellId) and checks for
+// a heal effect, direct or periodic.
+bool FoeCastingHeal(WorldSnapshot::Foe const& foe)
+{
+    if (!foe.CastingNow() || !foe.castSpellId)
+        return false;
+    SpellInfo const* info = sSpellMgr->GetSpellInfo(foe.castSpellId);
+    if (!info)
+        return false;
+    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+    {
+        SpellEffectInfo const& e = info->Effects[i];
+        if (e.Effect == SPELL_EFFECT_HEAL || e.Effect == SPELL_EFFECT_HEAL_PCT
+            || e.Effect == SPELL_EFFECT_HEAL_MAX_HEALTH
+            || (e.Effect == SPELL_EFFECT_APPLY_AURA && e.ApplyAuraName == SPELL_AURA_PERIODIC_HEAL))
+            return true;
+    }
+    return false;
 }
 
 bool IsStationaryCast(AbilitySpec const& spec, Player* bot, float& castSecOut)
@@ -276,8 +323,11 @@ void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* 
         if (spec.requiresOutOfCombat && bot->IsInCombat()
             && !HasIgnoreAuraState(bot, spec.info, 1))
             continue;
-        if (spec.powerCost && spec.powerType == Powers(bot->getPowerType())
-            && int32(spec.powerCost) > snap.selfPower)
+        // Live cost (talent- and proc-aware), not the cached book value: a
+        // free-proc'd cast is affordable at 0 energy, and the real cost gates
+        // exactly as the server would refuse it.
+        if (snap.specPowerCost[i] > 0 && spec.powerType == Powers(bot->getPowerType())
+            && snap.specPowerCost[i] > snap.selfPower)
             continue;
 
         // W10-lite (run 14: Heroic Strike pressed 418 times in 43s): a
@@ -287,6 +337,18 @@ void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* 
         // clock is W10; the in-line duplicate is stopped by the pseudo-
         // clock EvalAction stamps after a rider press.
         if (spec.onNextSwing && bot->GetCurrentSpell(CURRENT_MELEE_SPELL))
+            continue;
+
+        // SnD law: a combo-point self-buff (Slice and Dice) is enumerable ONLY
+        // when maintenance is DUE. maintainSustainedDue encodes the WHOLE law —
+        // buff DOWN, >=1 CP on the focus, and NOT stealth / burst / pool /
+        // near-kill — so this one gate is rules 1-5 at once. Without it the
+        // buff's residual selfBuff value dumped the Premed CP in the stealth
+        // opener (drill fight-4-...69579 t=141: SnD at score 0.80 while
+        // stealthed, wrecking the Cheap Shot open). A hostile CP finisher
+        // (Eviscerate/Kidney) is unaffected — its own marched-pool veto is in
+        // the hostile block below.
+        if (spec.needsComboPoints && spec.selfBuff && !snap.maintainSustainedDue)
             continue;
 
         // Aura gates (Weakened Soul on PW:Shield, standing Renew) ride the
@@ -319,6 +381,23 @@ void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* 
                 continue;
             WorldSnapshot::Foe const& foe = snap.foes[foeIdx];
 
+            // SAP-THE-SHIELD (Mike v1): while OOC (the opener phase) and the
+            // focus still has absorb up, the ONLY legal hostile action is SAP —
+            // a no-damage, stealth-KEEPING stall. Everything else breaks stealth
+            // AND feeds ~1.5k of PW:Shield: the ROLE_OPENER pair, the stealth-
+            // breaking builders (Backstab/Hemorrhage), and Cheap Shot itself —
+            // which is a STUN with no Damage kind, so a HasKind(Damage) veto let
+            // it straight through (drill fight-4-...76079 t=174: Cheap Shot into
+            // a 1360-absorb / 27s shield). So veto EVERY hostile spec except the
+            // Sap (the hostile CC tagged ROLE_SETUP). She holds/approaches until
+            // the shield is <=12s (Sap value in EvalAction) or expires, then
+            // opens NAKED. Lifts in combat — the in-combat shield-break under
+            // Weakened Soul takes over. (Premeditation is self-cast, so it never
+            // enters this hostile block and stays available while she waits.)
+            bool const isSapStall = spec.HasKind(EffectKind::CC) && spec.HasRole(ROLE_SETUP);
+            if (!bot->IsInCombat() && foe.shieldExpirySec > 0.0f && !isSapStall)
+                continue;
+
             float const minR = spec.minRangeYd > 0.0f ? spec.minRangeYd + SNAP_REACH_YD : 0.0f;
             float const maxR = spec.maxRangeYd > 0.0f ? spec.maxRangeYd + SNAP_REACH_YD
                 : KICK_REACH_YD;    // melee-range spells
@@ -330,6 +409,21 @@ void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* 
             // it. B20: the cast is a clock, so a slot planned after the
             // completion correctly finds no cast to kick.
             if (spec.HasKind(EffectKind::Interrupt) && !foe.CastingNow())
+                continue;
+
+            // R3.1 — positional arc veto (mirrors CheckT2 / the core's own
+            // gate). A behind-required builder (Backstab/Ambush) while the bot
+            // is in the foe's front, or a facing-required one (Gouge) while
+            // behind it, is bounced by the oracle at emission
+            // (SPELL_FAILED_NOT_BEHIND/NOT_INFRONT). Left enumerable, it wins
+            // the plan and dies at CheckCast, burning the whole tick (drill
+            // fight-4-1784451837: Backstab planned+refused 14x standing
+            // frontal, the real builder Sinister Strike runner-up each time).
+            // Vetoing it here drops the plan to the castable builder instead.
+            // The rear-arc MOVE that would make it legal is R2 (movement).
+            if (spec.reqBehindTarget && foe.selfInArc)
+                continue;
+            if (spec.reqTargetFacing && !foe.selfInArc)
                 continue;
 
             // Run 15 (101 Overpower refusals riding the backoff): the
@@ -353,6 +447,26 @@ void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* 
             // is the WINDOW, not an embargo.
             if (spec.hostile && spec.HasKind(EffectKind::Damage)
                 && foe.ccBreakable && foe.ccSec > 0.25f)
+                continue;
+
+            // POOL-THE-OPEN (Mike): the stun opener (Cheap Shot) is a stun, not
+            // Damage, so the embargo above lets it through — and nothing else
+            // holds it, so she opened Cheap Shot at 88 energy with ~2s of Sap
+            // left and clipped an Ambush out of the Dance burst (fight-5-
+            // 1784583192; the regression since shield-stripping began — the
+            // double-Sap spends her below 100). While the target sits under OUR
+            // breakable CC she is stealthed and safe, so those last regen ticks
+            // are free burst fuel: VETO the opener until energy caps OR the Sap
+            // nears its end (open before the priest wakes). Either clause frees
+            // it, so she always opens by the Sap tail. Scoped to a hostile hard
+            // control (not a re-Sap / SETUP) while OOC + stealthed, so a Kidney-
+            // stunned (non-breakable) Dance target — the real burst — is never
+            // held. Energy is SMOOTH on this core (Player.cpp:1891), so "pool to
+            // full" is the whole rule.
+            if (spec.hostile && spec.HasKind(EffectKind::CC) && !spec.HasRole(ROLE_SETUP)
+                && !bot->IsInCombat() && bot->HasStealthAura()
+                && foe.ccBreakable && foe.ccSec > OPENER_POOL_TAIL_SEC
+                && float(snap.selfPower) < OPENER_POOL_TARGET_ENERGY)
                 continue;
 
             // Run 14 (Shackle Undead refused x10 by the oracle): DBC
@@ -405,7 +519,17 @@ void EnumerateCands(WorldSnapshot const& snap, AbilityBook const& book, Player* 
         }
         else
         {
-            cand.target = bot->GetGUID();
+            // SnD law targeting: a combo-point self-buff (Slice and Dice)
+            // applies its haste to the CASTER (TARGET_UNIT_CASTER effect), but
+            // the CAST must carry the hostile combo target or the core bounces
+            // it BAD_TARGETS (result 12 in the drills) — a self target has no
+            // combo points to spend. Emit at the focus; foeIdx stays <0 so it
+            // still VALUES as a self-buff (no killProgress, gets the maintain
+            // value), only the emission target changes. The dry-CP veto above
+            // guarantees focusFoeIdx >= 0 with a point in hand here.
+            cand.target = (spec.needsComboPoints && snap.focusFoeIdx >= 0)
+                ? snap.foes[snap.focusFoeIdx].guid
+                : bot->GetGUID();
 
             // W9/P2 — the ally lane: explicit-target heals/absorbs also
             // enumerate against each reachable teammate (for the healer
@@ -537,11 +661,26 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
             terms.selfSurvival -= SurvivalUrgency(snap.SelfTtdSec()) * dur;
     };
 
+    // Energy-overcap opportunity cost (Mike's rule): regen that spills over a
+    // full energy bar during this action is wasted DPS. Charged on the pool
+    // AS IT STANDS at call time — a spend (called after the cost is debited)
+    // has headroom and soaks the regen; an idle MOVE/HOLD at cap eats it all.
+    auto chargeOvercap = [&](float dur)
+    {
+        if (Powers(bot->getPowerType()) != POWER_ENERGY || snap.selfMaxPower <= 0)
+            return;
+        float const headroom = float(snap.selfMaxPower - snap.selfPower);
+        float const wasted = std::max(0.0f, ENERGY_REGEN_PER_SEC * dur - headroom);
+        if (wasted > 0.0f)
+            terms.resourceCost -= ENERGY_OVERCAP_VALUE_SEC * wasted;
+    };
+
     if (cand.kind == ActKind::MOVE)
     {
         bankMotion();
         float const dur = 1.5f;
         chargeBleed(dur);
+        chargeOvercap(dur);
         snap.Advance(dur);
         return dur;
     }
@@ -551,8 +690,30 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
         // Holds run, they don't stand: the mover keeps working while the
         // planner waits on the named clock (kite-until-the-gate-opens).
         bankMotion();
-        terms.holdPayoff -= HOLD_IDLE_RATE * cand.waitSec;
+        // POOL-FOR-FINISHER (Mike's doctrine): waiting out the focus's stun at
+        // cap CP with the follow-up stun (Kidney) ready is not idling — it is
+        // pooling to land a full-length KS at the seam, the top play in the
+        // control phase. Credit it positively so it dominates the small crushed
+        // alternatives that otherwise beat a zero idle and burn the seam KS's
+        // energy. Gated tight: only the enemy-CC-break HOLD (which waits out the
+        // stun), only at cap CP on a hard-stun-locked focus, only with the stun
+        // finisher off cooldown. Self-ends at the seam (ccSec < CHAIN_SEAM_SEC).
+        bool pooling = false;
+        if (cand.holdTag == HOLD_ENEMY_CC_BREAK && snap.controlFinisherReady
+            && snap.focusFoeIdx >= 0)
+        {
+            WorldSnapshot::Foe const& ff = snap.foes[snap.focusFoeIdx];
+            if (ff.comboPoints >= FINISHER_CP_FLOOR && ff.ccSec > CHAIN_SEAM_SEC
+                && !ff.ccBreakable)
+            {
+                terms.holdPayoff += POOL_FINISHER_VALUE_SEC;
+                pooling = true;
+            }
+        }
+        if (!pooling)
+            terms.holdPayoff -= HOLD_IDLE_RATE * cand.waitSec;
         chargeBleed(cand.waitSec);
+        chargeOvercap(cand.waitSec);
         snap.Advance(cand.waitSec);
         return cand.waitSec;
     }
@@ -620,8 +781,15 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
             targetUnit = victim;
             break;
         }
-    // R13: the finisher prices at the MARCHED combo pool on its target.
-    uint8 const comboPoints = cand.foeIdx >= 0 ? snap.foes[cand.foeIdx].comboPoints : 0;
+    // R13 + SnD law: a finisher prices/consumes at the MARCHED combo pool on
+    // whichever foe holds the points. A hostile finisher uses its own target; a
+    // self-targeted combo-point finisher (Slice and Dice) spends the points on
+    // the FOCUS, so route it through focusFoeIdx — otherwise it reads 0, plans
+    // decoupled from her real CP, and the oracle bounces it no-combo-points.
+    int8 const cpFoeIdx = cand.foeIdx >= 0 ? cand.foeIdx
+        : (cand.spec && cand.spec->needsComboPoints && snap.focusFoeIdx >= 0
+            ? snap.focusFoeIdx : int8(-1));
+    uint8 const comboPoints = cpFoeIdx >= 0 ? snap.foes[cpFoeIdx].comboPoints : 0;
     Projection const proj = targetUnit ? Project(spec, bot, targetUnit, comboPoints) : Projection{};
     if (proj.veto)
     {
@@ -632,6 +800,15 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
     }
 
     float const dmgMid = (proj.dmgLo + proj.dmgHi) * 0.5f * (1.0f + proj.critChance * 0.5f);
+
+    // TEMP diagnostic (Hemo-vs-Sinister): dump every CP-builder's projected
+    // damage so we can SEE whether the projection under-values Hemorrhage
+    // (168% weapon + ~290 debuff, 30e) against Sinister Strike (100% + 68, 45e).
+    // Remove once the projection is confirmed/fixed.
+    if (spec.hostile && spec.HasKind(EffectKind::Damage) && cand.foeIdx >= 0)
+        LOG_INFO("arenabots", "PROJ-DMG bot={} spell={} cp={} dmgMid={:.0f} lo={:.0f} hi={:.0f} liveCost={} land={:.2f}",
+            bot->GetName(), spec.spellId, spec.grantsComboPoints, dmgMid, proj.dmgLo, proj.dmgHi,
+            snap.specPowerCost[cand.specIdx], proj.landProb);
 
     // 1. selfSurvival — delta TTD, urgency-hinged; and (finding B12) an
     // ANTICIPATION credit when the HP bar is quiet but contact is not:
@@ -735,14 +912,177 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
         }
     }
 
+    // Proactive protective self-maintenance (SEM_MAINTAIN_PROTECTIVE, drill
+    // request): a healer keeps her OWN shield up and Renew ticking against a
+    // present threat as cheap insurance — the disc "shield on CD, renew
+    // rolling" floor the anticipation branch above under-prices for a safe
+    // healer. Scoped by the semantic so it touches only the tagged self-buffs
+    // (priest PW:Shield + Renew), never other classes. Fires only while the
+    // buff is DOWN on self (already up -> zero, so she refreshes on
+    // consumption/expiry, not every tick) and a live foe exists (no idle OOC
+    // spam). Credited to `utility` (W5's self-buff family), which the
+    // aggression scalar UP-weights, so an aggressive disc still maintains
+    // instead of trading it all for Smite filler. A real emergency still wins
+    // (SurvivalUrgency at low ttd dwarfs this fixed floor).
+    if (cand.spec && cand.spec->decl && (cand.spec->decl->semantics & SEM_MAINTAIN_PROTECTIVE)
+        && cand.foeIdx < 0 && cand.allyIdx < 0 && !bot->HasAura(cand.spec->spellId))
+    {
+        for (uint8 i = 0; i < snap.foeCount; ++i)
+            if (snap.foes[i].alive)
+            {
+                terms.utility += MAINTAIN_PROTECTIVE_VALUE_SEC;
+                break;
+            }
+    }
+
+    // SnD law: a DUE sustained offensive self-buff (combo-point self-buff) earns
+    // a strong maintenance value so the point goes to it over a builder/MOVE.
+    // The strict "> Eviscerate" order is enforced by crushing the damage
+    // finisher (below) while this is due; here we just make the buff wanted.
+    // The DEFAULT-state gating (stealth/burst/pool/near-kill/CP) lives in
+    // snap.maintainSustainedDue, computed once at build.
+    if (cand.spec && cand.spec->needsComboPoints && cand.spec->selfBuff
+        && snap.maintainSustainedDue && !bot->HasAura(cand.spec->spellId))
+        terms.utility += SUSTAINED_BUFF_VALUE_SEC;
+
     // 2. killProgress — kill fraction plus the burst-horizon hinge (A20:
     // a gradient, never a binary execute flag).
     if (dmgMid > 0.0f && cand.foeIdx >= 0)
     {
         WorldSnapshot::Foe& foe = snap.foes[cand.foeIdx];
-        float const frac = std::min(dmgMid / std::max(foe.hp, 1.0f), 1.0f);
-        terms.killProgress += frac * KILL_VALUE_SEC;
-        foe.hp = std::max(0.0f, foe.hp - dmgMid);
+        // Stage A (§0/§A3) — the "stop bursting into bubbles" fix. The line's
+        // own projected damage is RAW; mitigate it against the foe's standing
+        // defence before crediting progress or the model burns burst into a
+        // shield for full value. Immunity discounts (not gates — pressure into
+        // it is still worth a sliver, which is what keeps forcing plays live),
+        // DR blunts, the absorb pool soaks before the bar. Progress is the
+        // fraction of EFFECTIVE health (bar + absorb) removed — grinding the
+        // shield IS progress toward the kill.
+        float const eHpBefore = foe.hp + foe.absorb;
+        float landed = dmgMid;
+        if (foe.immuneSec > 0.0f)
+            landed *= (1.0f - WorldSnapshot::IMMUNE_DR);
+        landed *= (1.0f - foe.drPct);
+        // Whiff risk: expected damage is the projected hit x P(land) (a melee
+        // special can miss/dodge/parry). 1.0 for always-hit/non-melee.
+        landed *= proj.landProb;
+        float const soaked = std::min(foe.absorb, landed);
+        foe.absorb -= soaked;
+        float const barDmg = landed - soaked;
+
+        float const frac = std::min(landed / std::max(eHpBefore, 1.0f), 1.0f);
+        // Lock-then-burst: burst on a FREE healer is transient (healed back),
+        // so it credits only HEAL_TRANSIENT_STICK of its face value — which is
+        // what makes a Cheap Shot open beat an Ambush that would just be healed
+        // off. The discount LIFTS to full when the hit is LETHAL (dead men
+        // don't heal) or the healer is hard-LOCKED (a stun it can't cast
+        // through — a breakable CC does NOT count, our damage would break it).
+        // Non-healers are never discounted. The hp march below stays at full
+        // barDmg; only the credited VALUE is discounted.
+        bool const hardLocked = foe.ccSec > CC_LOCK_MIN_SEC && !foe.ccBreakable;
+        bool const lethal = landed >= foe.hp;
+        float const stick = (foe.canHeal && !hardLocked && !lethal) ? HEAL_TRANSIENT_STICK : 1.0f;
+        // Chain discipline: a non-lethal DAMAGE finisher (Eviscerate) mid-lock,
+        // while a stun finisher (Kidney) is ready, is crushed — hold the CP to
+        // extend the lock, don't dump it (Mike: CS -> build -> KS -> burst).
+        // Gate on the SEAM threshold, not CC_LOCK_MIN_SEC: the Eviscerate must
+        // stay held right up to the seam so the KS lands there. At 0.5 the crush
+        // lifted with 0.15-0.5s of stun still left — a dead-zone where the
+        // Eviscerate sprang back to full (drill fight-2-...34698 t=249 cc=0.2
+        // kill=+21.2), dumping the CP the seam KS needed and forcing a 3s
+        // rebuild (the Renew window). Now matches poolAtCap / the pool value.
+        bool const preSeamLock = foe.ccSec > CHAIN_SEAM_SEC && !foe.ccBreakable;
+        bool const dmgFinisher = spec.needsComboPoints
+            && spec.HasKind(EffectKind::Damage) && !spec.HasKind(EffectKind::CC);
+        // POOL phase (Mike's state boundary): "the pool is everything leading up
+        // to that KS being pressed; the swap to burst is that non-DR full KS
+        // having been pressed." So while the KS is FRESH (full-length, not yet
+        // pressed) the damage finisher is OFF the table — all CP is held for the
+        // KS. Once it lands, its DR group is touched, stunFinisherFresh goes
+        // false, and burst unlocks the Eviscerate. NOT gated on the target's
+        // current CC: the old preSeamLock (cc > seam) let her wait the stun out
+        // to cc=0 then dump on the now-free target (drill fight-2-...37073 t=263
+        // cc=0.0 [Eviscerate>Backstab]=55.7, KS not even top-2). State, not
+        // timing window. (Kidney-lock burst is untouched: there the KS is DR'd.)
+        bool const poolPhaseHold = dmgFinisher && snap.controlFinisherFresh && !lethal;
+        // SnD law: in the DEFAULT state a due sustained buff outranks the damage
+        // finisher — crush Eviscerate so the point maintains the buff first
+        // ("as soon as the burst window is done and she has any CP it's >
+        // Eviscerate"). Same mechanism as the pool hold; lethal is exempt.
+        bool const sustainedHold = dmgFinisher && snap.maintainSustainedDue && !lethal;
+        float const chainHold = (poolPhaseHold || sustainedHold) ? FINISHER_HOLD_MULT : 1.0f;
+        // Finisher CP floor for the DAMAGE finisher (Eviscerate), the twin of
+        // the Kidney floor: a sub-5-CP Eviscerate wastes both the finisher AND
+        // the energy Mike needs POOLED for the Dance burst. Crush it so the
+        // greedy tick builds to 5 first — the precondition for opening burst
+        // ("stop fumbling energy on random 3CP evis"). Lifted when lethal: a
+        // small finisher that KILLS is always worth it. (drill fight-...88918:
+        // t=445 cp=2 Eviscerate, t=547-drill cp=3 — the energy bleed.)
+        float const finisherFloor = (dmgFinisher && !lethal
+            && foe.comboPoints < FINISHER_CP_FLOOR) ? FINISHER_BELOW_FLOOR_MULT : 1.0f;
+        // Pool-at-cap (the seam-gap fix): a builder that adds NO combo point
+        // (already at max) while a hard stun is still running past the seam is a
+        // wasted GCD — it burns the energy Mike wants POOLED and its GCD blocks
+        // the finisher at the seam (drill fight-...92093: a 5-CP Hemo mid-Cheap-
+        // Shot ate the seam, Kidney landed 1.45s late = the big gap). Crush it so
+        // HOLD/pool wins through the last GCD and Kidney fires on time. Bounded
+        // by CHAIN_SEAM_SEC (not CC_LOCK_MIN_SEC) so it covers the whole pre-seam
+        // window, not just >0.5s. Lethal is exempt (a killing hit is never held).
+        bool const cappedBuilder = spec.grantsComboPoints > 0
+            && foe.comboPoints >= FINISHER_CP_FLOOR;
+        // Gate on the POOL PHASE (controlFinisherFresh), not the CC window: a
+        // capped-CP builder is wasted overcap for the WHOLE pool phase, free
+        // target or not. The old ccSec>seam gate lifted the instant Cheap Shot
+        // ended, so she Backstabbed the now-free priest at cc=0.0 (overcap) and
+        // delayed the seam KS (drill fight-2-...38612 t=254 [Backstab>Backstab]
+        // =41.6, cp=5). Same state-not-timing fix as the damage finisher.
+        // Generalised past the stun window (Mike, "still not pooling"): a capped
+        // builder against a FREE healer is the same waste even with no Kidney
+        // lock running — it makes no combo point, its damage is transient-
+        // discounted (healed back), and it burns the Kick energy that should be
+        // POOLED to deny the heals holding the target at equilibrium. Drill
+        // fight-2-...548113: 5 CP for ~half the match, builders dumped energy to
+        // 3-10 the whole time and the priest sat at 43% for 200 ticks. Free
+        // healer only — a hard-locked or non-healer target keeps normal
+        // overcap behaviour (and lethal is always exempt).
+        bool const cappedBuilderPool = cappedBuilder && !lethal
+            && (snap.controlFinisherFresh || (foe.canHeal && !hardLocked));
+        float const poolAtCap = cappedBuilderPool ? FINISHER_BELOW_FLOOR_MULT : 1.0f;
+        terms.killProgress += frac * KILL_VALUE_SEC * stick * chainHold * finisherFloor * poolAtCap;
+        // VETO the capped builder outright: at 5 CP it makes no combo point, so
+        // the beam only uses it as a GCD to burn time (clock-burner before a
+        // post-lock finisher, or overcap on a free target). Sink the line so
+        // holding for the KS press is the only play. Off in burst (!fresh),
+        // where a capped builder loses to the unlocked Eviscerate naturally.
+        if (cappedBuilderPool)
+            terms.killProgress -= CAPPED_BUILDER_VETO_SEC;
+        // VETO the damage finisher outright through the whole pool phase (not
+        // just crush it): crushing left a positive residual that beat standing
+        // still, and she dumped the moment the veto window lapsed. Sunk below
+        // MOVE so the KS is the only finisher and gets pressed — the pool->burst
+        // transition. Off in burst (KS pressed -> !fresh), where Eviscerate wins.
+        if (poolPhaseHold)
+            terms.killProgress -= CAPPED_BUILDER_VETO_SEC;
+        // B4a — break-in-the-lockout forcing: while the target cannot re-bubble
+        // (Weakened Soul running), the absorb we soak is progress toward the
+        // exposed window, not wasted damage — credit it at a forcing multiple
+        // so the rogue burns the shield down inside the lockout rather than
+        // idling at energy cap against a "can't hurt it" bar. Stops the instant
+        // the shield breaks (soaked -> 0) or the lockout ends (reshield allowed).
+        //
+        // GATED ON BEING COMMITTED / IN COMBAT (Mike): at the OPENER — stealthed,
+        // everyone 100%, all cooldowns up, nobody else on the field — there is
+        // no clock forcing an engage, so rushing burst into a fresh shield just
+        // spends the opener on the priest's free HP pool and throws away the
+        // stealth position. The forcing is for KEEPING pressure once committed
+        // (the re-engage on a hurt priest), not for turn 1. Out of combat it
+        // stays off, so a Cheap Shot opener out-scores an Ambush-into-shield;
+        // the moment she engages (in combat) it re-enables and strips the shield
+        // while the priest is LOCKED — the intended lock-then-strip sequence.
+        if (foe.reshieldLockSec > 0.0f && soaked > 0.0f && bot->IsInCombat())
+            terms.killProgress += (soaked / std::max(eHpBefore, 1.0f))
+                * KILL_VALUE_SEC * SHIELD_BREAK_FORCE_MULT * chainHold * finisherFloor;
+        foe.hp = std::max(0.0f, foe.hp - barDmg);
         if (foe.hp <= 0.0f)
             foe.alive = false;
         else
@@ -776,12 +1116,38 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
     if (proj.powerBurnedFrac > 0.0f && cand.foeIdx >= 0)
         terms.manaWar += proj.powerBurnedFrac * MANA_WAR_VALUE_SEC;
 
+    // BURST ENABLER (Mike): the pool->burst flip is the enemy locked down by the
+    // full KS. Press Shadow Dance (a ROLE_BURST posture) to open the burst — it
+    // deals nothing itself, so credit it the burst window it unlocks. Gated on
+    // BURST phase (!stunFinisherFresh: the KS has been pressed) AND the focus
+    // hard-stun-locked, so she can't Dance in pool or on a free target; the kit
+    // gate already requires pooled energy + focus in reach, and Layer C puts her
+    // behind the stunned target. Self-cast, so read the FOCUS foe, not cand's.
+    if (spec.HasRole(ROLE_BURST) && spec.HasKind(EffectKind::Posture)
+        && bot->IsInCombat() && !snap.controlFinisherFresh && snap.focusFoeIdx >= 0)
+    {
+        WorldSnapshot::Foe const& bf = snap.foes[snap.focusFoeIdx];
+        if (bf.ccSec > CC_LOCK_MIN_SEC && !bf.ccBreakable)
+            terms.killProgress += BURST_ENABLER_VALUE_SEC;
+    }
+
     // W5 — the buff/debuff value family (the `utility` term). Hostile
     // debuffs land on the kill target; the setup value is self, OOC only.
     // Constants + birth checklist in ArenaBotsPlanLine.h.
     {
         float const durSec = float(spec.info->GetMaxDuration()) / 1000.0f;
-        if (cand.foeIdx >= 0)
+        // A spell whose PRIMARY role is CC must not ALSO bank these debuff-
+        // rider utilities — its worth is the ccDenial term (which correctly
+        // zeroes a breakable-CC-on-focus). Blind carries a movement-speed
+        // component for the disorient wander, and the snare path was crediting
+        // it as chase value (util:+1.8 = snare 0.6 x 3.0) — so the rogue OPENED
+        // with Blind at 17y mid-stealth-approach, breaking stealth AND flagging
+        // the priest into combat, which killed BOTH Cheap Shot (needs stealth)
+        // and Sap (needs target OOC) for the rest of the fight. Pure snares
+        // (Hamstring/Wing Clip) and heal-debuffs (Mortal Strike) are not CC, so
+        // they still price normally.
+        bool const primarilyCC = spec.HasKind(EffectKind::CC);
+        if (cand.foeIdx >= 0 && !primarilyCC)
         {
             // heal-denial (MS/Aimed -50%) — job #1 of the MS bot, and the
             // reason a warrior picks Mortal Strike over a bigger hit.
@@ -795,8 +1161,14 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
                 terms.utility += spec.snarePct
                     * std::min(durSec, SNARE_DURATION_CAP_SEC) / SNARE_DURATION_CAP_SEC
                     * SNARE_VALUE_SEC;
-            // disarm — the victim's weapon output removed for the window.
-            if (spec.disarms)
+            // disarm — the victim's WEAPON output removed for the window, so
+            // it is worth nothing against a target that doesn't fight with its
+            // weapon. A healer lives on casts, not its mace: Dismantle-on-a-
+            // priest is a wasted GCD that, valued at face, inflated an early
+            // Eviscerate line and broke the stunlock (drill fight-...93858 t=242
+            // [Eviscerate>Dismantle]=7.00 beat pooling). Gate on weapon threat;
+            // canHeal is the reliable "caster, not a weapon-DPS" signal we have.
+            if (spec.disarms && !snap.foes[cand.foeIdx].canHeal)
                 terms.utility += std::min(durSec, 10.0f) / 10.0f * DISARM_VALUE_SEC;
         }
         // SETUP: a beneficial self-buff / doctrine posture not yet up,
@@ -839,13 +1211,56 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
         }
     }
 
+    // SAP-THE-SHIELD (Mike v1): the OOC counterpart to the ROLE_OPENER veto
+    // above. A dumb priest pre-shields and won't refresh until it expires, so
+    // rather than feed the opener into ~1.5k of absorb, SAP the shielded target:
+    // while it is incap-locked the shield rides its own clock down and it cannot
+    // refresh, stripping it for free so she opens NAKED. Sap is the pre-engage
+    // stall CC — the hostile CC tagged ROLE_SETUP (only Sap in the rogue book);
+    // gate OOC (both she and the target are OOC at the opener). Only worth it
+    // once the shield is short enough for a Sap (chain) to outlast it. Value
+    // clears MOVE/Premed so she Saps instead of idling; while the shield is
+    // longer than the strip window she simply holds (opener vetoed, Sap not yet
+    // due), waiting for it to bleed under SAP_SHIELD_STRIP_MAX_SEC.
+    if (spec.hostile && spec.HasKind(EffectKind::CC) && spec.HasRole(ROLE_SETUP)
+        && !bot->IsInCombat() && cand.foeIdx >= 0)
+    {
+        WorldSnapshot::Foe const& foe = snap.foes[cand.foeIdx];
+        if (foe.shieldExpirySec > 0.0f && foe.shieldExpirySec <= SAP_SHIELD_STRIP_MAX_SEC)
+            terms.utility += SAP_SHIELD_STRIP_VALUE_SEC;
+    }
+
     // 3a. ccDenial, interrupt flavour (finding B7): kicking the cast in
     // progress denies the lockout's actions plus the victim's wasted cast.
+    // Kick poker (Mike): channels kick on sight (they tick from t=0); hard
+    // casts hold the kick until the bar is nearly done so an early juke
+    // (cancel-bait) can't waste it. The value ramps as the bar drains, so the
+    // per-tick re-decide only lets the kick win once it is late enough to be
+    // juke-proof yet still land.
     if (spec.HasKind(EffectKind::Interrupt) && cand.foeIdx >= 0
         && snap.foes[cand.foeIdx].CastingNow())
     {
-        terms.ccDenial += INTERRUPT_DENY_VALUE_SEC;
-        snap.foes[cand.foeIdx].castRemainSec = 0.0f;    // the cast dies here
+        WorldSnapshot::Foe& vic = snap.foes[cand.foeIdx];
+        float kickFactor;
+        if (vic.castChanneled || vic.castRemainSec <= KICK_COMMIT_SEC)
+            kickFactor = 1.0f;
+        else if (vic.castRemainSec >= KICK_POKER_HOLD_SEC)
+            kickFactor = KICK_EARLY_FRAC;
+        else
+        {
+            float const ramp = (KICK_POKER_HOLD_SEC - vic.castRemainSec)
+                / (KICK_POKER_HOLD_SEC - KICK_COMMIT_SEC);
+            kickFactor = KICK_EARLY_FRAC + ramp * (1.0f - KICK_EARLY_FRAC);
+        }
+        // A kicked HEAL is worth far more than the flat lockout — deny the
+        // healer's sustain and burn their mana. Scaled by the same poker factor
+        // so it still holds late on a hard-cast heal and fires instantly on a
+        // heal channel (Penance).
+        float interruptValue = INTERRUPT_DENY_VALUE_SEC;
+        if (FoeCastingHeal(vic))
+            interruptValue += INTERRUPT_HEAL_VALUE_SEC;
+        terms.ccDenial += interruptValue * kickFactor;
+        vic.castRemainSec = 0.0f;    // the cast dies here
     }
 
     // 3. ccDenial — CC-seconds x victim threat imminence (DR-efficiency
@@ -862,7 +1277,7 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
     if (proj.ccAppliedMs > 0)
     {
         float stoppedDps = 0.0f;
-        auto ccOne = [&](WorldSnapshot::Foe& foe, float ccSec)
+        auto ccOne = [&](WorldSnapshot::Foe& foe, float ccSec, float landProb)
         {
             if (ccSec <= 0.0f)
                 return;
@@ -895,14 +1310,20 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
             bool const forced = foe.answerReadySec <= ANSWER_READY_SEC && answerCovers;
             float const answerFactor = forced ? FORCING_CC_FRAC : 1.0f;
 
-            // R14: which mechanics break on damage — reused by R18 to ask "is
-            // this a HARD stun/root" and to devalue a breakable CC on the
-            // kill target.
+            // R14: which CC breaks on damage — reused by R18 to ask "is this a
+            // HARD stun/root" and to devalue a breakable CC on the kill target.
+            // The authoritative signal is the core's "removed by any damage"
+            // aura interrupt flag (spec.breaksOnDamage); the mechanic set is
+            // kept as a belt-and-braces fallback for anything the flag misses.
+            // Blind used to slip through here — its confuse aura carries no
+            // mechanic, so the mechanic-only test read it HARD and it scored a
+            // full 10s lockdown on a 45%-HP focus, then broke in 0.4s.
             constexpr uint64 BREAKABLE_MECHANICS = (1ULL << MECHANIC_FEAR)
                 | (1ULL << MECHANIC_KNOCKOUT) | (1ULL << MECHANIC_POLYMORPH)
                 | (1ULL << MECHANIC_SAPPED) | (1ULL << MECHANIC_DISORIENTED)
                 | (1ULL << MECHANIC_HORROR);
-            bool const hardCC = (spec.mechanicMask & BREAKABLE_MECHANICS) == 0;
+            bool const hardCC = !spec.breaksOnDamage
+                && (spec.mechanicMask & BREAKABLE_MECHANICS) == 0;
             bool const isFocus = snap.focusFoeIdx >= 0
                 && foe.guid == snap.foes[snap.focusFoeIdx].guid;
 
@@ -916,11 +1337,14 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
             // stun (Cheap Shot) opens instead of a Blind you would break.
             // EXCEPTION (Mike): a breakable CC on the focus is still worth it
             // as an emergency INTERRUPT — if the focus is casting, the Blind
-            // stops the cast. (The full "only when no other interrupt is left"
-            // and the coordinated-swap read are the interrupt-economy / team-
-            // brain layer, R7.) Off the focus, breakable CC keeps full peel
-            // value (fear the warrior off the healer, sheep the off-lane).
-            bool const breakableFocusWaste = !hardCC && isFocus && !foe.CastingNow();
+            // stops the cast — BUT only when no cheaper interrupt is up. The
+            // cheapest interrupt is always Kick, so while a dedicated interrupt
+            // is off cooldown (snap.interruptReady) the Blind stays waste even
+            // on a casting focus (it broke a Greater Heal in fight ...544506
+            // that Kick should have taken). Off the focus, breakable CC keeps
+            // full peel value (fear the warrior off the healer, sheep off-lane).
+            bool const ccInterruptsFocus = isFocus && foe.CastingNow() && !snap.interruptReady;
+            bool const breakableFocusWaste = !hardCC && isFocus && !ccInterruptsFocus;
 
             // R18 Part 2 (the chain): do NOT stack a hard stun on a still-
             // hard-stunned kill target. A second stun landing while the first
@@ -942,10 +1366,27 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
             // full build-to-5 sequence itself). Non-finishers (Cheap Shot) are
             // untouched (cpEff = 1); the stun-chain then reads Cheap Shot open,
             // build, Kidney at high CP as the opener expires.
-            float const cpEff = spec.needsComboPoints
+            float cpEff = spec.needsComboPoints
                 ? std::min(1.0f, float(foe.comboPoints) / FINISHER_EFFICIENT_CP)
                 : 1.0f;
-            terms.ccDenial += marginalCc * ThreatImminence(foe) * answerFactor * ccValueMult * cpEff;
+            // Kidney CP floor (Mike's "5 CP before Kidney"): a hard-CC finisher
+            // below the floor is near-vetoed so the greedy tick builds up first.
+            // The heal-interrupt lift is a TRADE, not a blank cheque — it only
+            // applies when the focus is mid-heal AND in a kill window (low HP,
+            // so the denied heal preserves an imminent kill). A 1-CP Kidney to
+            // stop a heal on a 95%-HP healer with no pressure is a bad trade and
+            // stays floored. Non-finishers and damage finishers keep the soft
+            // ramp; this bites only the wasted-cooldown stun dump.
+            bool const healInterruptWorth = FoeCastingHeal(foe) && foe.maxHp > 0.0f
+                && foe.hp / foe.maxHp < HEAL_INTERRUPT_HP_FRAC;
+            if (spec.needsComboPoints && hardCC && foe.comboPoints < FINISHER_CP_FLOOR
+                && !healInterruptWorth)
+                cpEff *= FINISHER_BELOW_FLOOR_MULT;
+            // Whiff risk: a stun that misses/dodges applies no CC — expected
+            // control value is the full value x P(land) (1.0 off the melee lane
+            // or on a casting/stunned target where dodge/parry are disabled).
+            terms.ccDenial += marginalCc * ThreatImminence(foe) * answerFactor
+                * ccValueMult * cpEff * landProb;
 
             // R18.1: team-enabling value. A HARD stun/root on the KILL target
             // is worth the free-damage window it opens — the target held
@@ -974,7 +1415,7 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
                         ++contactDealers;
                 }
                 terms.ccDenial += marginalCc * KILL_ENABLE_PER_DEALER_SEC
-                    * float(contactDealers) * answerFactor * cpEff;
+                    * float(contactDealers) * answerFactor * cpEff * landProb;
             }
 
             // H2: a shooter with sight inside his reach is dealing, so
@@ -1006,36 +1447,88 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
                     continue;
                 Projection const victimProj = Project(spec, bot, victim);
                 if (!victimProj.veto)
-                    ccOne(foe, float(victimProj.ccAppliedMs) / 1000.0f);
+                    ccOne(foe, float(victimProj.ccAppliedMs) / 1000.0f, victimProj.landProb);
             }
         }
         else if (cand.foeIdx >= 0)
-            ccOne(snap.foes[cand.foeIdx], float(proj.ccAppliedMs) / 1000.0f);
+            ccOne(snap.foes[cand.foeIdx], float(proj.ccAppliedMs) / 1000.0f, proj.landProb);
 
         snap.selfNetDps = std::max(0.0f, snap.selfNetDps - stoppedDps);
     }
 
     // 4. resourceCost — spend x scarcity, hinged on the pool left (rage
     // pooling gets its clock through the PREP/enabler machinery instead).
-    if (spec.powerCost && snap.selfMaxPower > 0
+    // Live cost, not the cached book value: talent reductions (Hemo 30 not
+    // 35) AND cost procs (Clearcasting/Shadow Trance making the next cast
+    // free) only exist at decision time — a static value misprices both.
+    int32 const liveCost = snap.specPowerCost[cand.specIdx];
+    if (liveCost > 0 && snap.selfMaxPower > 0
         && spec.powerType == Powers(bot->getPowerType()))
     {
-        float const costFrac = float(spec.powerCost) / float(snap.selfMaxPower);
-        float const afterFrac = std::clamp(float(snap.selfPower - int32(spec.powerCost))
+        float const costFrac = float(liveCost) / float(snap.selfMaxPower);
+        float const afterFrac = std::clamp(float(snap.selfPower - liveCost)
             / float(snap.selfMaxPower), 0.0f, 1.0f);
         terms.resourceCost -= RESOURCE_SCARCITY_WEIGHT * costFrac * (1.0f - afterFrac);
-        snap.selfPower = std::max(0, snap.selfPower - int32(spec.powerCost));
+        snap.selfPower = std::max(0, snap.selfPower - liveCost);
 
         // R16 (§6 pooling law): spending below the Kick/Gouge reserve is
         // the rogue who can't interrupt the heal — penalise the breach
         // fraction. The reactive buttons themselves are exempt (spending
-        // ON the Kick is the point), and it is a soft push, so a big
-        // finisher still outbids it.
-        if (snap.powerReserve > 0 && snap.selfMaxPower > 0
+        // ON the Kick is the point). The breach is measured against the
+        // RESERVE, not max power: dropping a filler below the 25-energy Kick
+        // money must actually cost ~a filler's worth, or it's no deterrent —
+        // fight ...545149, a Hemo dumped her to 11 energy and the Penance kick
+        // was then 2.6s late waiting on regen (the old max-power denominator
+        // priced a full breach at 0.75, a rounding error). A high-value
+        // finisher/burst spend still outbids the breach, so the seam and the
+        // dump are unaffected — this only bites fillers in the default state.
+        if (snap.resourceReserve > 0
             && !spec.HasRole(ROLE_INTERRUPT) && !spec.HasRole(ROLE_PEEL))
         {
-            float const under = float(std::max(0, snap.powerReserve - snap.selfPower));
-            terms.resourceCost -= RESERVE_BREACH_WEIGHT * (under / float(snap.selfMaxPower));
+            if (snap.selfPower < snap.resourceReserve)
+            {
+                bool const inBurstWindow = (bot->getClass() == CLASS_ROGUE && (bot->HasAura(51713) || bot->GetShapeshiftForm() == FORM_SHADOW_DANCE));
+                bool const focusStunned = (snap.focusFoeIdx >= 0 && snap.foes[snap.focusFoeIdx].ccSec > 0.5f && !snap.foes[snap.focusFoeIdx].ccBreakable);
+                bool const kickOnCd = !snap.interruptReady;
+                // CONTROL IS THE WIN CONDITION vs a caster (Mike): Kick has no DR
+                // and locks a school ~50% of the time on cooldown — a rogue that
+                // can always Kick the next heal is hell for a healer. So the 25e
+                // is SACRED against a live caster: keep the full breach weight
+                // even inside the Dance burst window, where the exemption used to
+                // let a filler/SnD dump her below Kick money and eat the next
+                // heal (drill fight-4-...71052: SnD -> 11e in Dance, priest's
+                // Penance 3 ticks later went un-Kicked). Sacred only while it
+                // MATTERS — Kick ready AND the focus can cast (canHeal) AND is
+                // NOT already hard-stunned (a stunned caster is casting nothing).
+                bool const focusCanCast = snap.focusFoeIdx >= 0
+                    && snap.foes[snap.focusFoeIdx].canHeal;
+                bool const kickSacred = focusCanCast && snap.interruptReady && !focusStunned;
+                float const breachWeight = kickSacred ? 40.0f
+                    : (focusStunned || inBurstWindow || kickOnCd) ? 2.0f : 40.0f;
+                float const under = float(snap.resourceReserve - snap.selfPower);
+                terms.resourceCost -= breachWeight * (under / float(snap.resourceReserve));
+            }
+        }
+
+        // (A) Energy pooling under a stun-lock (Mike's opportunity-cost point):
+        // while the kill target is HELD, energy is not "free damage now" — it
+        // is FUEL for the imminent burst (Ambush / 5-CP Eviscerate in the KS
+        // window). A builder that reaches the same combo point for MORE energy
+        // than the cheapest builder (Backstab 60e vs Hemorrhage 30e) is spending
+        // burst fuel for no extra CP; charge the EXCESS at the pooling rate so
+        // the cheap builder wins WHILE LOCKED — and only then. Outside a lock
+        // the excess is unpriced and Backstab wins on raw damage, as it should.
+        // This is the lightweight proxy for the real burst shadow-price (B);
+        // one constant (POOL_BUILDER_ENERGY_VALUE) so it reverts cleanly.
+        if (spec.grantsComboPoints > 0 && snap.minBuilderResourceCost > 0.0f
+            && cand.foeIdx >= 0
+            && snap.foes[cand.foeIdx].ccSec > CC_LOCK_MIN_SEC
+            && !snap.foes[cand.foeIdx].ccBreakable)
+        {
+            float const floorCost = snap.minBuilderResourceCost * float(spec.grantsComboPoints);
+            float const excess = float(liveCost) - floorCost;
+            if (excess > 0.0f)
+                terms.resourceCost -= POOL_BUILDER_ENERGY_VALUE * excess;
         }
     }
     if (proj.resourceDelta > 0 && spec.generatesPower == Powers(bot->getPowerType()))
@@ -1086,12 +1579,13 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
     if (spec.grantsStanceMask)
         snap.selfStanceMask = spec.grantsStanceMask;
 
-    // R13: march the combo pool on the target. A finisher consumes it
-    // (priced above at the pre-consume count); a builder awards its points
-    // so a later finisher in the same line sees them.
-    if (cand.foeIdx >= 0)
+    // R13 + SnD law: march the combo pool on whichever foe holds the points
+    // (cpFoeIdx routes a self-targeted finisher to the focus). A finisher
+    // consumes it (priced above at the pre-consume count); a builder awards its
+    // points so a later finisher in the same line sees them.
+    if (cpFoeIdx >= 0)
     {
-        WorldSnapshot::Foe& foe = snap.foes[cand.foeIdx];
+        WorldSnapshot::Foe& foe = snap.foes[cpFoeIdx];
         if (spec.needsComboPoints)
             foe.comboPoints = 0;
         else if (spec.grantsComboPoints > 0)
@@ -1163,16 +1657,11 @@ float EvalAction(Cand const& cand, WorldSnapshot& snap, Player* bot, TermBreakdo
                 SWING_RIDER_STUB_SEC);
     }
 
-    // P10 Borrowed Time: the shield press arms haste for this line's next
-    // hard cast — the disc weave ([shield>flash/GH]) becomes plannable.
-    // Talent read via its icon, exactly as the core's shield script does.
-    if (spec.HasKind(EffectKind::Absorb))
-        if (AuraEffect const* bt = bot->GetDummyAuraEffect(SPELLFAMILY_PRIEST,
-                2899 /*PRIEST_ICON_ID_BORROWED_TIME*/, EFFECT_1))
-            snap.nextCastHasteMult = std::max(snap.nextCastHasteMult,
-                1.0f + float(bt->GetSpellInfo()->Effects[EFFECT_0].CalcValue(bot)) / 100.0f);
-
     chargeBleed(busySec);
+    // Overcap charged on the POST-spend pool: a builder that just paid 30
+    // energy has 30 headroom and soaks the GCD's regen (no penalty), while a
+    // non-energy or free cast that left the bar full still eats the waste.
+    chargeOvercap(busySec);
     snap.Advance(busySec);
     return busySec;
 }
@@ -1252,6 +1741,15 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
     snap.selfMaxPower = std::max(1, int32(bot->GetMaxPower(Powers(bot->getPowerType()))));
     ShapeshiftForm const form = bot->GetShapeshiftForm();
     snap.selfStanceMask = form ? 1u << (form - 1) : 0;
+    // Shadow Dance grants the stealth-opener suite (Ambush/Cheap Shot/Garrote/
+    // Sap): the core allows them in Dance, but snapshot-land StanceAllows is
+    // pure mask arithmetic (the Dance bit != the stealth bit) and filtered
+    // Ambush out of enumeration entirely — she Danced then fell to Backstab/Hemo
+    // filler, "the weakest Ambushes ever" (drill fight-2-...41292). Mirror the
+    // game: while in Dance, set the stealth bit too so those openers enumerate.
+    // The live CheckT1 (core CheckShapeshift) stays the authority on the cast.
+    if (form == FORM_SHADOW_DANCE)
+        snap.selfStanceMask |= 1u << (FORM_STEALTH - 1);
 
     if (UnitTrack const* self = truth.Track(bot->GetGUID()))
     {
@@ -1304,14 +1802,46 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
         if (silenceSec > 0.0f && specs[i].info->PreventionType == SPELL_PREVENTION_TYPE_SILENCE)
             snap.specGateSec[i] = std::max(snap.specGateSec[i], silenceSec);
 
-        // R16 (§6): reserve power for a READY reactive button (Kick/Gouge)
-        // in our own power type — the priciest one, so the pool always
-        // covers the interrupt we might need. Off-cooldown only: no point
-        // pooling for a button that can't fire.
-        if ((specs[i].HasRole(ROLE_INTERRUPT) || specs[i].HasRole(ROLE_PEEL))
-            && specs[i].powerType == Powers(bot->getPowerType())
-            && snap.specReadySec[i] <= 0.05f)
-            snap.powerReserve = std::max(snap.powerReserve, int32(specs[i].powerCost));
+        // Live power cost — the number the player actually pays. The cached
+        // book cost is unreliable (raw DBC ManaCost ignores the talent
+        // SPELLMOD_COST reduction, e.g. Hemo 35->30, and a build-time
+        // POWER_COST_MULTIPLIER read can freeze the cost to 0). Recompute
+        // against the live bot here, only for our own power type; -1 marks
+        // "not a spendable cost" (heals, other-pool, free abilities).
+        snap.specPowerCost[i] = (specs[i].powerType == Powers(bot->getPowerType()))
+            ? specs[i].info->CalcPowerCost(bot, specs[i].school)
+            : -1;
+
+        // (A) Cheapest builder, in energy-per-combo-point: the floor the
+        // pooling penalty charges against (a builder that reaches the same CP
+        // for MORE energy is burning burst fuel while the target is locked).
+        if (specs[i].grantsComboPoints > 0 && snap.specPowerCost[i] > 0)
+        {
+            float const perCp = float(snap.specPowerCost[i]) / float(specs[i].grantsComboPoints);
+            if (snap.minBuilderResourceCost <= 0.0f || perCp < snap.minBuilderResourceCost)
+                snap.minBuilderResourceCost = perCp;
+        }
+
+        if (specs[i].HasRole(ROLE_INTERRUPT) && snap.specPowerCost[i] > 0 && cdMs == 0)
+        {
+            int32 const reserveWithMargin = int32(snap.specPowerCost[i]) + 15;
+            snap.resourceReserve = snap.resourceReserve == 0
+                ? reserveWithMargin
+                : std::min(snap.resourceReserve, reserveWithMargin);
+        }
+
+        if (specs[i].HasRole(ROLE_INTERRUPT) && cdMs == 0)
+            snap.interruptReady = true;
+
+        if (specs[i].needsComboPoints && specs[i].HasKind(EffectKind::CC)
+            && cdMs == 0)
+        {
+            snap.controlFinisherReady = true;
+            if (focusUnit && specs[i].drGroup
+                && focusUnit->GetDiminishing(DiminishingGroup(specs[i].drGroup))
+                    == DIMINISHING_LEVEL_1)
+                snap.controlFinisherFresh = true;
+        }
     }
 
     for (UnitTrack const& enemy : truth.OpponentsOf(state.team))
@@ -1339,6 +1869,7 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
         foe.x = enemy.pos.GetPositionX();
         foe.y = enemy.pos.GetPositionY();
         foe.netDps = enemy.dps;
+        foe.canHeal = enemy.canHeal;    // lock-then-burst: heal-back discount
         foe.runSpeed = enemy.runSpeed;
         foe.reachYd = enemy.reachYd;
         foe.distToSelf = bot->GetExactDist2d(&enemy.pos);
@@ -1347,15 +1878,27 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
         foe.comboPoints = bot->GetComboPoints(enemy.guid);   // R13: live CP on this foe
         foe.answerReadySec = enemy.answerReadyInSec;          // P12: forcing-vs-landing CC clock
         foe.answerUniversal = enemy.hasItemBreak;             // N3: a trinket in the answer set clears any mechanic
+        // Stage A: the mitigation model — the eHP/TTK clock now reads the foe's
+        // standing shield/DR/immunity and its next-defensive clock (A1/A2/A3).
+        foe.absorb = enemy.defAbsorb;
+        foe.drPct = enemy.defDrPct;
+        foe.immuneSec = enemy.defImmuneSec;
+        foe.shieldExpirySec = enemy.shieldExpirySec;
+        foe.reshieldLockSec = enemy.reshieldLockSec;
+        foe.defenseReadySec = enemy.defenseReadyInSec;
         foe.kickReadySec = enemy.kickReadyInSec;
         foe.closerReadySec = enemy.closerReadyInSec;
         foe.castRemainSec = float(enemy.castRemainMs) / 1000.0f;
         foe.castSpellId = enemy.castSpellId;
+        foe.castChanneled = enemy.castChanneled;
         foe.losToSelf = truth.RayLoS(bot->GetPosition(), enemy.pos);
         if (Player* foePlayer = ObjectAccessor::FindPlayer(enemy.guid))
         {
             foe.hp = float(foePlayer->GetHealth());
             foe.maxHp = float(foePlayer->GetMaxHealth());
+            // R3.1: the bot is in the foe's frontal arc iff the foe faces it
+            // — the same M_PI arc the core's positional gate uses.
+            foe.selfInArc = foePlayer->HasInArc(float(M_PI), bot);
         }
         else
         {
@@ -1367,6 +1910,30 @@ WorldSnapshot BuildSnapshot(Player* bot, BotState const& state, Perception const
     // R18: the kill target — a hard stun on it earns the team-enabling
     // value. Focus if set, else the nearest alive foe (FocusFoeIdx's rule).
     snap.focusFoeIdx = FocusFoeIdx(snap, state.directive.focus);
+
+    // SnD law: is a sustained offensive self-buff DUE for maintenance? Detected
+    // generically — a combo-point self-buff (needsComboPoints + selfBuff), no
+    // spell named — so any class's equivalent qualifies. Due only in the
+    // DEFAULT state: it is DOWN, she is NOT stealthed (that is opener posture),
+    // the focus is NOT under a hard lock she is bursting into (the stun-dump
+    // window), she is NOT pooling a control finisher, the focus is NOT nearly
+    // dead, and she holds >=1 combo point to spend. Suppressed everywhere else.
+    snap.maintainSustainedDue = false;
+    if (snap.focusFoeIdx >= 0 && !bot->HasStealthAura() && !snap.controlFinisherFresh)
+    {
+        WorldSnapshot::Foe const& ff = snap.foes[snap.focusFoeIdx];
+        bool const bursting = ff.ccSec > CC_LOCK_MIN_SEC && !ff.ccBreakable;
+        bool const nearKill = ff.maxHp > 0.0f
+            && ff.hp <= ff.maxHp * SUSTAINED_BUFF_KILL_SUPPRESS_FRAC;
+        if (ff.alive && ff.comboPoints >= 1 && !bursting && !nearKill)
+            for (uint32 i = 0; i < specs.size() && i < WorldSnapshot::MAX_SPECS; ++i)
+                if (specs[i].needsComboPoints && specs[i].selfBuff
+                    && !bot->HasAura(specs[i].spellId))
+                {
+                    snap.maintainSustainedDue = true;
+                    break;
+                }
+    }
 
     // W9/P2 — the ally lane: triage state for everyone on the team but
     // self. Empty in the solo drills; live in the pair drill and 2v2.
@@ -1517,7 +2084,8 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
     // ---- full search ----
     int64 const searchStart = NowUs();
     bool const explain = ExplainRequests().erase(bot->GetGUID()) > 0;
-    TermWeights const weights = WeightsFor(state.directive.objective);
+    TermWeights weights = WeightsFor(state.directive.objective);
+    ApplyAggression(weights, state.directive.aggression);
     WorldSnapshot root = BuildSnapshot(bot, state, *view.truth, *book);
 
     // B24 (run 12, the back-to-back Flash Heals): inside the pre-queue
@@ -1825,6 +2393,15 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
                 || !bot->HasSpellCooldown(spec->spellId))
             && !bot->IsInCombat() && isDoctrinePosture(spec))
             return true;
+        // A PREP that carries substantial value ON ITS OWN SLOT emits standalone
+        // — it IS the reason, not a setup for a served follow-up. Shadow Dance's
+        // burst-enabler (enemy locked, burst phase) lands on its own firstTerms;
+        // without this it's structurally unemittable (grants FORM_SHADOW_DANCE,
+        // but the stealth openers it unlocks gate on HasStealthAura not a stance
+        // mask, so no Dance->Ambush edge derives). Value-less PREPs (Bloodrage)
+        // have ~0 firstTerms and still fall to B2's served-cast rule below.
+        if (Weighted(node.firstTerms, weights) > SUBSTANTIAL_PREP_VALUE_SEC)
+            return true;
         // B20: chains may interleave free presses — the served cast can
         // sit anywhere later in the line, not only at slot 2.
         for (uint8 i = 1; i < line.len; ++i)
@@ -1889,8 +2466,8 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
                     why = "self-cc";
                 else if (!StanceAllows(spec, root.selfStanceMask))
                     why = "stance";
-                else if (spec.powerCost && spec.powerType == Powers(bot->getPowerType())
-                    && int32(spec.powerCost) > root.selfPower)
+                else if (root.specPowerCost[i] > 0 && spec.powerType == Powers(bot->getPowerType())
+                    && root.specPowerCost[i] > root.selfPower)
                     why = "power";
                 else if (spec.onNextSwing && bot->GetCurrentSpell(CURRENT_MELEE_SPELL))
                     why = "swing-queued";
@@ -1899,15 +2476,22 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
                     why = "refusal-backoff";
                 log.Event("CC-PASS", Acore::StringFormat(
                     "bot={} spell={} victims={} NOT-ENUMERATED why={} power={}/{} best={}={:.2f}",
-                    bot->GetName(), spec.spellId, victims, why, root.selfPower, spec.powerCost,
+                    bot->GetName(), spec.spellId, victims, why, root.selfPower, root.specPowerCost[i],
                     LineText(best.line), best.weighted));
             }
         }
 
     if (explain)
+    {
+        if (state.directive.aggression != 0.0f || state.directive.baselineAggression != 0.0f)
+            log.Event("PLAN-REPLAY", Acore::StringFormat(
+                "bot={} aggression={:+.2f} (base {:+.2f} + momentum {:+.2f}; re-weights kill/cc/util up, surv/res down)",
+                bot->GetName(), state.directive.aggression, state.directive.baselineAggression,
+                state.directive.aggression - state.directive.baselineAggression));
         for (Node const& node : beam)
             log.Event("PLAN-REPLAY", Acore::StringFormat("bot={} line={} score={:.2f} {}",
                 bot->GetName(), LineText(node.line), node.weighted, TermsText(node.line.terms)));
+    }
 
     // ---- abort compare: the in-progress cast is the incumbent, scored at
     // REMAINING cost only (spent time is sunk — hysteresis by arithmetic).
@@ -1961,7 +2545,24 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
             }
         }
 
-        if (best.weighted > incumbent + ABORT_FRICTION_SEC)
+        // Anti-flap (drill fight-4-1784471343): never abort an in-flight cast
+        // to a line whose FIRST cast is the SAME spell — the [hold>X] case,
+        // where melee pushback keeps X's interruptRisk high so the delayed
+        // recast out-scores finishing X every single tick. Finishing X is
+        // always faster than holding then restarting it; without this guard
+        // the priest started-and-cancelled the same Smite 20 times and landed
+        // nothing. A challenger whose first cast is a DIFFERENT spell — a real
+        // switch to shield / renew / interrupt — still aborts normally.
+        uint32 challengerFirstCast = 0;
+        for (uint8 i = 0; i < best.line.len; ++i)
+            if (best.line.acts[i].kind == ActKind::CAST || best.line.acts[i].kind == ActKind::PREP)
+            {
+                challengerFirstCast = best.line.acts[i].spellId;
+                break;
+            }
+        bool const challengerRecastsSame = challengerFirstCast == standing.castSpellId;
+
+        if (!challengerRecastsSame && best.weighted > incumbent + ABORT_FRICTION_SEC)
         {
             abortNow = true;
             char const* collapsing = WorstDeltaTerm(best.line.terms, incTerms);
@@ -2122,6 +2723,28 @@ CastOrder DecisionEngine::Decide(Player* bot, BotState& state, PerceptionView co
             planText += Acore::StringFormat(" alt1={}={:.2f} why={}",
                 LineText(beam[1].line), beam[1].weighted, WorstDeltaTerm(best.line.terms, beam[1].line.terms));
         planText += Acore::StringFormat(" proj={} us={}", projections, NowUs() - searchStart);
+        // Stage A telemetry: the focus foe's standing mitigation + next-
+        // defensive clock, so the eHP model is OBSERVABLE (a burst into a
+        // full shield now reads as def{abs=NNNN} beside the amt=0 DMG events,
+        // instead of being inferred). Shown only when there is something to
+        // report, to keep the signature-gated line clean.
+        if (int8 const fi = FocusFoeIdx(root, state.directive.focus); fi >= 0)
+        {
+            WorldSnapshot::Foe const& ff = root.foes[fi];
+            if (ff.absorb > 0.0f || ff.drPct > 0.0f || ff.immuneSec > 0.0f
+                || ff.reshieldLockSec > 0.0f || ff.defenseReadySec < 30.0f)
+                planText += Acore::StringFormat(
+                    " def{{abs={:.0f} exp={:.1f} lock={:.1f} dr={:.2f} imm={:.1f} rdy={:.1f}}}",
+                    ff.absorb, ff.shieldExpirySec, ff.reshieldLockSec, ff.drPct, ff.immuneSec, ff.defenseReadySec);
+            // TEMP (lock-then-burst verify): does the focus read as a healer,
+            // and is it hard-locked? — the two inputs to the burst discount.
+            // cp = our live combo points on the focus (CP-floor / sub-5 Kidney
+            // check); ksRdy = stunFinisherReady (the chainHold gate — is a
+            // hard-CC finisher off-cooldown so Eviscerate should be held?).
+            planText += Acore::StringFormat(" heal={} cc={:.1f} ccBrk={} cp={} ksRdy={}",
+                ff.canHeal ? 1 : 0, ff.ccSec, ff.ccBreakable ? 1 : 0,
+                ff.comboPoints, root.controlFinisherReady ? 1 : 0);
+        }
 
         char const* tag = preempted ? "PLAN-SWITCH" : "PLAN";
         LOG_INFO("arenabots", "{} {}", tag, planText);

@@ -5,6 +5,7 @@
 #include "ArenaBotsMovePlanner.h"
 
 #include "ArenaBotsCoverData.h"
+#include "ArenaBotsKinematics.h"
 #include "ArenaBotsScoreUnits.h"
 #include "Log.h"
 #include "Map.h"
@@ -62,6 +63,21 @@ constexpr float KEEP_AWAY_LEG = 15.0f;
 // untouched. Facing upkeep lives in the brain's swing loop.
 constexpr float MELEE_HOLD_RANGE = 2.5f;
 constexpr float MELEE_RESUME_RANGE = 4.0f;
+// Layer A: below this range the bearing to the focus is unstable (near-coincident
+// bodies — a point-blank glue swings the angle wildly), so a held facing would
+// spin and spuriously re-emit. Face the heading instead down here (she is in
+// reach and swinging anyway; Brain's B9 owns the point-blank re-face).
+constexpr float FACING_HOLD_MIN_YD = 1.2f;
+
+// Layer C — the CC-window rear move: while the target CANNOT turn (stunned/feared,
+// its facing frozen), route the melee to its back arc so the positional builder
+// (Backstab/Ambush) is legal and every strike bypasses dodge/parry/block. Gated
+// on real CC — an attentive instant-facing target re-faces, so seeking its back
+// is a futile orbit; un-CC'd we hold at reach and take opportunistic backstabs
+// (R3.1). This is the canonical Cheap-Shot → behind → Backstab play.
+constexpr float REAR_HOLD_YD     = 2.0f;    // stand this far behind the frozen target (within melee)
+constexpr float REAR_MIN_CC_MS   = 400.0f;  // only reposition with this much CC left to use it
+constexpr float REAR_SEEK_MAX_YD = 8.0f;    // only seek the back once reasonably close (else approach first)
 
 // R19 — the stealth opener timer. A stealthed rogue with no energy to open
 // must NOT sit on the target: proximity detection and AoE (a priest's
@@ -73,6 +89,17 @@ constexpr float MELEE_RESUME_RANGE = 4.0f;
 // energy regens ~10/s. Only bites while stealthed and unable to open.
 constexpr float STEALTH_STANDOFF_YD = 18.0f;
 constexpr float STEALTH_OPENER_ENERGY = 60.0f;
+// SAP-THE-SHIELD hold (Mike): make her SAFE at the start. Waiting to Sap a
+// shielded focus she holds WELL OUT — 20y clears a human's ~10y stealth-detect
+// (playing her live: at 9y the human saw her the whole wait). She does NOT
+// approach until the Sap timing is right: only when closing NOW would land her
+// at Sap range with the shield at/under SAP_TRIGGER_SEC does she leave the
+// stand-off ("any time after 12 remaining is fine; we only Sap once and open at
+// full energy"). SAP_CAST_RANGE (~9y, inside Sap's 10y) is the close/arrival
+// target the interception primitive times against.
+constexpr float SAP_SAFE_STANDOFF_YD = 20.0f;
+constexpr float SAP_CAST_RANGE = 9.0f;
+constexpr float SAP_TRIGGER_SEC = 12.0f;
 constexpr float ENERGY_REGEN_PER_SEC = 10.0f;
 constexpr float STEALTH_APPROACH_MARGIN_SEC = 0.3f;
 
@@ -88,6 +115,10 @@ constexpr float RANGED_HOLD_RANGE = 25.0f;
 constexpr float RANGED_RESUME_RANGE = 28.0f;
 constexpr float RANGED_KITE_TRIGGER = 10.0f;
 constexpr float RANGED_KITE_LEG = 12.0f;
+// The kite re-opens the band against a CLOSING threat. A target's velocity
+// toward us above this reads as "actually closing" — below it (stationary or
+// receding) kiting is a pointless orbit, and a caster should plant and cast.
+constexpr float KITE_CLOSING_YD_SEC = 1.0f;
 constexpr float DEAD_RING_YD = 8.0f;
 
 // H2 — ranged contact: an enemy whose reach covers a point he can SEE is
@@ -411,12 +442,63 @@ MoveOrder MovePlanner::PlanChase(Player* bot, BotState const& state, Perception 
     float const dist = bot->GetExactDist2d(&target->pos);
     bool const wasHolding = _meleeHold.contains(bot->GetGUID());
 
-    // R19: stealthed with no energy to open — hold at the stand-off and time
-    // the approach to energy, rather than sitting on the target to be AoE'd
-    // out of stealth. Once energy is within one approach of an opener this
-    // falls through to the normal chase so we arrive as it comes online.
+    // R19: stealthed with no energy to open — hold at the stand-off outside
+    // detection and Psychic Scream (~8y) radius, timing the approach to energy
+    // rather than sitting on the target's toes. (A SAPPED target is no longer
+    // held out here — with autos suppressed on breakable CC she closes in to
+    // open/re-Sap; the shielded-focus hold below owns the pre-Sap positioning.)
     if (bot->HasStealthAura())
     {
+        // SAP-THE-SHIELD hold: stay SAFE at the 20y stand-off (out of a human's
+        // ~10y stealth-detect) and do NOT approach until the Sap timing is right.
+        // The interception primitive gives the honest time to close to SAP RANGE
+        // against a priest that may be walking; she leaves the stand-off only
+        // once closing now would put her at Sap range with the shield at/under
+        // SAP_TRIGGER_SEC (12s) — "any time after 12 remaining is fine, we only
+        // Sap once and open at full energy". Too early -> she WAITS out at 20y,
+        // unseen (playing her live at 9y the human saw her the whole wait). At
+        // match start the priest is late to shield (no shield -> this block is
+        // skipped -> she closes to open naked); the instant he shields fresh
+        // (~30s) this backs her straight out to 20y and holds for the window —
+        // the "close in for an opener, back off as he shields" behaviour, free.
+        // Once inside the window she falls through to the melee approach: Sap
+        // fires en route, then she holds melee (autos suppressed while stealthed)
+        // waiting out the shield to open at full energy — no re-shield gap.
+        if (target->shieldExpirySec > 0.0f)
+        {
+            float const botSpeed = std::max(bot->GetSpeed(MOVE_RUN), 0.1f);
+            CloseSolution const toSap = TimeToClose(
+                bot->GetPositionX(), bot->GetPositionY(), botSpeed,
+                target->pos.GetPositionX(), target->pos.GetPositionY(),
+                target->vx, target->vy, SAP_CAST_RANGE);
+            float const closeNeedSec = toSap.reachable
+                ? toSap.seconds
+                : std::max(0.0f, dist - SAP_CAST_RANGE) / botSpeed;
+            if (target->shieldExpirySec > SAP_TRIGGER_SEC + closeNeedSec + STEALTH_APPROACH_MARGIN_SEC)
+            {
+                float dx = bot->GetPositionX() - target->pos.GetPositionX();
+                float dy = bot->GetPositionY() - target->pos.GetPositionY();
+                float const len = std::sqrt(dx * dx + dy * dy);
+                if (len < 0.01f)
+                {
+                    dx = 1.0f;
+                    dy = 0.0f;
+                }
+                else
+                {
+                    dx /= len;
+                    dy /= len;
+                }
+                order.dest.Relocate(target->pos.GetPositionX() + dx * SAP_SAFE_STANDOFF_YD,
+                                    target->pos.GetPositionY() + dy * SAP_SAFE_STANDOFF_YD,
+                                    target->pos.GetPositionZ());
+                _meleeHold.erase(bot->GetGUID());
+                return order;
+            }
+            // else: shield about to expire — fall through to the melee approach
+            // so she ARRIVES as it drops, Cheap Shot ready.
+        }
+
         float const energy = float(bot->GetPower(POWER_ENERGY));
         if (energy < STEALTH_OPENER_ENERGY)
         {
@@ -425,7 +507,7 @@ MoveOrder MovePlanner::PlanChase(Player* bot, BotState const& state, Perception 
             float const closeSec = std::max(0.0f, dist - MELEE_HOLD_RANGE) / botSpeed;
             if (secToOpener > closeSec + STEALTH_APPROACH_MARGIN_SEC)
             {
-                // Too early: hold OUT at the stand-off (back off if closer).
+                // Too early to open: hold OUT at stand-off (back off if closer).
                 float dx = bot->GetPositionX() - target->pos.GetPositionX();
                 float dy = bot->GetPositionY() - target->pos.GetPositionY();
                 float const len = std::sqrt(dx * dx + dy * dy);
@@ -456,11 +538,33 @@ MoveOrder MovePlanner::PlanChase(Player* bot, BotState const& state, Perception 
     // by definition for both). Kite leg out when the target closes through
     // the trigger; approach only to HOLD, and keep approaching while sight
     // is broken (a band without LoS is no band). A caster's instants land
-    // on the move; its hard casts bid the stay-window (strafe-via-facing is
-    // the remaining M1 refinement — not wired here yet).
+    // on the move; its hard casts bid the stay-window. Layer B: the kite leg
+    // now holds facing on the focus (M1), so those instants fire on the move
+    // instead of the caster turning its back and blind-fleeing.
     if (WantsRangeBand(bot))
     {
         bool const sight = truth.RayLoS(bot->GetPosition(), target->pos);
+
+        // The kite re-opens the band against a threat that is CLOSING. A
+        // target standing still (or moving away) is not kiting us — arcing
+        // around it is a pointless orbit that forfeits every cast (drill
+        // fight-4-1784469423: a disc priest walked a 3y circle around a
+        // motionless rogue for the whole match, never planting to heal or
+        // shield). Kite only when the target is genuinely closing — its
+        // velocity has a real component toward us. Otherwise fall through to
+        // hold-and-cast below — the caster's real weapon is the cast, not an
+        // equal-speed footrace it cannot win. The validated hunter/mage kite
+        // vs a chasing melee is unchanged (a chaser IS closing). Deliberately
+        // NOT gated on closerReady: a gap-closer merely off cooldown (a rogue's
+        // idle Shadowstep at 3y) is not the target closing, and no amount of
+        // circling counters an instant gap-close — reading it as "closing"
+        // pinned the kite ON for a whole match and orbited a motionless rogue
+        // (drill fight-4-1784470704, the first closing-gate's blind spot).
+        float const toBotX = bot->GetPositionX() - target->pos.GetPositionX();
+        float const toBotY = bot->GetPositionY() - target->pos.GetPositionY();
+        float const toBotLen = std::max(0.1f, std::sqrt(toBotX * toBotX + toBotY * toBotY));
+        bool const closing =
+            (target->vx * toBotX + target->vy * toBotY) / toBotLen > KITE_CLOSING_YD_SEC;
 
         // Kite only with the target IN SIGHT. Legging away to hold a band we
         // cannot shoot across is pointless, and it deadlocks LoS reacquisition:
@@ -468,25 +572,51 @@ MoveOrder MovePlanner::PlanChase(Player* bot, BotState const& state, Perception 
         // crosses the trigger and bounces straight back out, so sight is never
         // regained (drill: the hunter jiggled 12s at ~10y from a stunned healer
         // he could not see). Sightless => seek LoS below (approach/tangent).
-        if (sight && dist < RANGED_KITE_TRIGGER)
+        if (sight && dist < RANGED_KITE_TRIGGER && closing)
         {
             _meleeHold.erase(bot->GetGUID());
-            float dx = bot->GetPositionX() - target->pos.GetPositionX();
-            float dy = bot->GetPositionY() - target->pos.GetPositionY();
-            float const len = std::sqrt(dx * dx + dy * dy);
-            if (len < 0.01f)
+            float rx = bot->GetPositionX() - target->pos.GetPositionX();
+            float ry = bot->GetPositionY() - target->pos.GetPositionY();
+            float const rlen = std::sqrt(rx * rx + ry * ry);
+            if (rlen < 0.01f)
             {
-                dx = 1.0f;
-                dy = 0.0f;
+                rx = 1.0f;
+                ry = 0.0f;
             }
             else
             {
-                dx /= len;
-                dy /= len;
+                rx /= rlen;
+                ry /= rlen;
             }
-            order.dest.Relocate(bot->GetPositionX() + dx * RANGED_KITE_LEG,
-                                bot->GetPositionY() + dy * RANGED_KITE_LEG,
+
+            // Hunter (ranged-auto): Auto Shot cannot fire on the move regardless
+            // of facing — it stutter-steps to shoot (run-20) — so a fast RADIAL
+            // flee to re-open the band beats a slow facing arc. Validated kite;
+            // keep it verbatim (no holdFacing).
+            if (IsRangedAutoFighter(bot))
+            {
+                order.dest.Relocate(bot->GetPositionX() + rx * RANGED_KITE_LEG,
+                                    bot->GetPositionY() + ry * RANGED_KITE_LEG,
+                                    bot->GetPositionZ());
+                return order;
+            }
+
+            // Caster (Layer B, facing-and-positioning-design.md): kite FACING the
+            // target, not with its back turned. Radial flee forfeits every cast
+            // and reads as a rout; instead arc-retreat while holding facing on the
+            // focus, so instants land on the move (M1) and the kit's CC — not
+            // out-running an equal-speed melee — buys the real distance. The
+            // primitive prices the outward component honestly as a backpedal
+            // (4.5). Side is stable per bot so the arc commits.
+            float const side = (bot->GetGUID().GetCounter() & 1) ? 1.0f : -1.0f;
+            float mx = -ry * side + rx * 0.5f;      // tangent + outward: arc away while facing the target
+            float my = rx * side + ry * 0.5f;
+            float const mlen = std::max(0.01f, std::sqrt(mx * mx + my * my));
+            order.dest.Relocate(bot->GetPositionX() + (mx / mlen) * RANGED_KITE_LEG,
+                                bot->GetPositionY() + (my / mlen) * RANGED_KITE_LEG,
                                 bot->GetPositionZ());
+            order.holdFacing = true;
+            order.facing = bot->GetAngle(target->pos.GetPositionX(), target->pos.GetPositionY());
             return order;
         }
 
@@ -530,6 +660,42 @@ MoveOrder MovePlanner::PlanChase(Player* bot, BotState const& state, Perception 
             }
         }
         return order;    // approach to the band; chase styles are a melee vocabulary
+    }
+
+    // Layer A (facing-and-positioning-design.md): a melee chaser FACES its focus
+    // while it moves — the decoupled-facing primitive. When the chase leg heads
+    // straight at the target this is an ordinary forward run; when the leg goes
+    // lateral (LEAD/INTERCEPT) or away it becomes a strafe (7.0) / backpedal
+    // (4.5) with the target held in view, instead of facing its own path. Ranged
+    // band-hold returned above untouched (its kite becomes a proper strafe in
+    // Layer B). Brain's B9 face-at-reach still governs the planted case (the
+    // core no-ops SetFacingToObject while moving, so they compose).
+    order.holdFacing = dist > FACING_HOLD_MIN_YD;   // point-blank: bearing unstable → plain forward
+    if (order.holdFacing)
+        order.facing = bot->GetAngle(target->pos.GetPositionX(), target->pos.GetPositionY());
+
+    // Layer C — CC-window & Pre-Finisher rear move. The target's BACK arc is opposite
+    // its orientation at melee reach: route there and hold, facing the target the
+    // whole way (Layer A strafe). Position behind lifts positional builder vetoes (Backstab/Ambush)
+    // and eliminates target DODGE and PARRY on Kidney Shot and finishers.
+    // Trigger condition:
+    //  1. Target is currently CC'd (stunned/feared)
+    //  2. OR Rogue is preparing to land a Kidney Shot / Finisher (comboPoints >= 4)
+    bool const seekingPreFinisherRear = (bot->getClass() == CLASS_ROGUE && bot->GetComboPoints(target->guid) >= 4);
+    bool const stealthedSapSeek = (bot->getClass() == CLASS_ROGUE && bot->HasStealthAura() && !bot->IsInCombat());
+    bool const inDanceRear = (bot->getClass() == CLASS_ROGUE && bot->GetShapeshiftForm() == FORM_SHADOW_DANCE);
+    bool const activeCcRear = target->ccd && float(target->ccdRemainingMs) > REAR_MIN_CC_MS;
+
+    if ((activeCcRear || seekingPreFinisherRear || stealthedSapSeek || inDanceRear) && dist < REAR_SEEK_MAX_YD)
+    {
+        float const backDir = target->pos.GetOrientation() + float(M_PI);
+        float const bx = target->pos.GetPositionX() + std::cos(backDir) * REAR_HOLD_YD;
+        float const by = target->pos.GetPositionY() + std::sin(backDir) * REAR_HOLD_YD;
+        _meleeHold.erase(bot->GetGUID());
+        order.dest.Relocate(bx, by, target->pos.GetPositionZ());
+        order.holdFacing = true;
+        order.facing = bot->GetAngle(target->pos.GetPositionX(), target->pos.GetPositionY());
+        return order;
     }
 
     // B9: stand at reach and swing instead of dancing through the target.

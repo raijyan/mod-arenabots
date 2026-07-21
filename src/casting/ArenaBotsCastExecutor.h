@@ -29,7 +29,7 @@ class CastExecutor
 public:
     void Execute(Player* bot, BotOrder& order, FightLog& log);
 
-    // The spell queue, server-side edition (Mike, run-8 review): the brain
+    // The spell queue, server-side edition (run-8 review): the brain
     // tick is a 50ms quantum but the world loop runs ~every ms — an armed
     // order whose clocks open BETWEEN ticks fires here, the moment the
     // core's own cooldown/GCD/aura state reads open, instead of waiting

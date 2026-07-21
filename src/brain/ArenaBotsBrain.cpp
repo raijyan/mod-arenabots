@@ -25,6 +25,12 @@ namespace Arenabots
 
 void ArenaBrain::Update(uint32 diff)
 {
+    // The match ended from inside this brain's own tick (a controlled bot's
+    // cast landed the finisher). BrainMgr will tear the brain down on the
+    // next safe tick; do not touch the roster it is about to free.
+    if (_retiring)
+        return;
+
     if (_roster.empty())
         return;
 
@@ -106,8 +112,10 @@ void ArenaBrain::Think()
                 if (track.ccd != last)
                 {
                     last = track.ccd;
-                    _log.Event("CC", Acore::StringFormat("name={} on={} remain={}ms",
-                        track.name, uint32(track.ccd), track.ccdRemainingMs));
+                    _log.Event("CC", Acore::StringFormat(
+                        "name={} on={} remain={}ms max={}ms base={}ms dr={} spell={}",
+                        track.name, uint32(track.ccd), track.ccdRemainingMs,
+                        track.ccdMaxMs, track.ccdBaseMs, track.ccdDrLevel, track.ccdSpellId));
                 }
             }
 
@@ -294,6 +302,24 @@ void ArenaBrain::Think()
                             // openers spend the stealth. Shadow Dance is
                             // explicitly NOT a hold — Dance wants autos
                             // rolling.
+                            if (bot->GetVictim())
+                                bot->AttackStop();
+                        }
+                        else if (UnitTrack const* ft = _perception.Track(focus->GetGUID());
+                            ft && ft->ccd && ft->ccdBreakable && ft->ccdRemainingMs > 0)
+                        {
+                            // Gouge/Sap/Blind law (Mike): a BREAKABLE
+                            // incapacitate breaks on ANY damage, so a white
+                            // swing through our own Gouge spends it in ~0.1s —
+                            // 45 energy for a fraction-second "kick" (drill
+                            // fight-4-...69954: Gouge landed t=493, our auto
+                            // broke it t=495). Sit the autos out so it rides the
+                            // full 4s: energy regens ~40 back (net ~5), it pads
+                            // time until Kidney is up, and Layer C walks us
+                            // behind for a rear Backstab as it expires. An
+                            // UNBREAKABLE stun (Cheap Shot/Kidney) is NOT
+                            // ccdBreakable, so the Dance-burst autos are
+                            // untouched — this only holds hands off breakable CC.
                             if (bot->GetVictim())
                                 bot->AttackStop();
                         }
@@ -491,7 +517,7 @@ bool ArenaBrain::Release(ObjectGuid guid, ChatHandler* handler)
     return true;
 }
 
-void ArenaBrain::AssignRole(ObjectGuid guid, Objective objective, ObjectGuid focus, TeamId team, ChaseStyle chaseStyle)
+void ArenaBrain::AssignRole(ObjectGuid guid, Objective objective, ObjectGuid focus, TeamId team, ChaseStyle chaseStyle, float aggression)
 {
     auto itr = _roster.find(guid);
     if (itr == _roster.end())
@@ -501,14 +527,18 @@ void ArenaBrain::AssignRole(ObjectGuid guid, Objective objective, ObjectGuid foc
     state.directive.objective = objective;
     state.directive.focus = focus;
     state.directive.chaseStyle = chaseStyle;
+    // Seed the static baseline; the effective value starts equal and TeamPlay
+    // recomputes it each tick as baseline + team momentum.
+    state.directive.baselineAggression = std::clamp(aggression, -1.0f, 1.0f);
+    state.directive.aggression = state.directive.baselineAggression;
     state.team = team;
 
     // Fresh physical bookkeeping: the first planner order issues clean and
     // reasserts count from the handoff, not from whatever came before.
     state.order = BotOrder();
 
-    LOG_INFO("arenabots", "brain[{}]: role {} -> objective={} style={} focus={} team={}",
-        _matchId, guid.ToString(), uint32(objective), uint32(chaseStyle), focus.ToString(), uint32(team));
+    LOG_INFO("arenabots", "brain[{}]: role {} -> objective={} style={} focus={} team={} aggression={:+.2f}",
+        _matchId, guid.ToString(), uint32(objective), uint32(chaseStyle), focus.ToString(), uint32(team), state.directive.aggression);
 }
 
 std::vector<ObjectGuid> ArenaBrain::ControlledGuids() const
@@ -523,6 +553,7 @@ std::vector<ObjectGuid> ArenaBrain::ControlledGuids() const
 void ArenaBrain::OpenFightLog(uint32 matchId, std::string const& notes)
 {
     _tickNo = 0;
+    _teamPlay.Reset();      // fresh match opens at neutral momentum (brains are reused across drills)
     _log.Open(matchId, ReadBackHeader{ _tickMs, notes });
 }
 

@@ -13,6 +13,7 @@
 #include "Player.h"
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
+#include "SpellMgr.h"
 #include "Timer.h"
 
 #include <algorithm>
@@ -36,6 +37,10 @@ constexpr uint32 TTD_WINDOW_MS = 3000;
 // N3: the PvP trinket / Medallion spell — "removes all movement-impairing
 // and loss-of-control effects." The one item answer that matters in arena.
 constexpr uint32 PVP_TRINKET_SPELL = 42292;
+
+// Weakened Soul: PW:Shield's recast-lockout debuff (15s) — its clock is what
+// separates a burnable shield from a sticky one (Stage A / B4).
+constexpr uint32 SPELL_WEAKENED_SOUL = 6788;
 
 bool HasPvpTrinketEquipped(Player* player)
 {
@@ -135,6 +140,7 @@ void Perception::Refresh(Map* map, Roster const& /*roster*/)
         track.runSpeed = player->GetSpeed(MOVE_RUN);
         track.reachYd = ClassReachYd(player->getClass());
         track.healthPct = player->GetHealthPct() / 100.0f;
+        track.maxHealth = float(std::max<uint32>(1, player->GetMaxHealth()));
         track.alive = player->IsAlive();
         track.ccd = player->HasUnitState(UNIT_STATE_LOST_CONTROL);
         track.stealthed = player->HasStealthAura();
@@ -158,6 +164,10 @@ void Perception::Refresh(Map* map, Roster const& /*roster*/)
             // pricing all key off WHAT is cast and AT WHOM.
             track.castSpellId = cast->GetSpellInfo()->Id;
             track.castTargetGuid = cast->m_targets.GetUnitTargetGUID();
+            // Kick poker: a channel deals its effect in ticks starting at t=0,
+            // so there is no bar-end to hold for — kick it on sight. A hard
+            // cast pays off only on completion, so the kick is held late.
+            track.castChanneled = cast->GetSpellInfo()->IsChanneled();
         }
 
         // P4: the mana war needs power on the table — no layer could see
@@ -177,12 +187,39 @@ void Perception::Refresh(Map* map, Roster const& /*roster*/)
                 for (AuraEffect const* effect : player->GetAuraEffectsByType(type))
                     if (effect->GetBase()->GetDuration() > 0)
                     {
-                        track.ccdRemainingMs = std::max(track.ccdRemainingMs, uint32(effect->GetBase()->GetDuration()));
-                        // R14: mechanics-typed breakability — fear/
-                        // knockout(sap/gouge)/poly/disorient(Blind)
-                        // break on damage; stuns are the WINDOW.
+                        uint32 const rem = uint32(effect->GetBase()->GetDuration());
+                        // TEMP (overlap probe): Cheap Shot is a 4s stun (Mike,
+                        // live count) but the applied aura logs max=2800. Capture
+                        // where 4000->2800 happens: base = the SpellInfo DBC
+                        // duration (4000 => data is fine, runtime reduced it),
+                        // applied max, and the DR level on the target for this
+                        // spell's group (a non-zero level means a stun DR carried
+                        // in and 2800 is real-on-this-target; level 0 means the
+                        // reduction is a stun-duration aura/data issue, not DR).
+                        if (rem > track.ccdRemainingMs)
+                        {
+                            track.ccdMaxMs = uint32(effect->GetBase()->GetMaxDuration());
+                            track.ccdSpellId = effect->GetId();
+                            track.ccdBaseMs = uint32(effect->GetSpellInfo()->GetMaxDuration());
+                            DiminishingGroup const drg =
+                                GetDiminishingReturnsGroupForSpell(effect->GetSpellInfo(), false);
+                            track.ccdDrLevel = uint32(player->GetDiminishing(drg));
+                        }
+                        track.ccdRemainingMs = std::max(track.ccdRemainingMs, rem);
+                        // R14: mechanics-typed breakability — fear/knockout/
+                        // poly/disorient(Blind)/incapacitate(Gouge) break on
+                        // damage; stuns (Cheap Shot/Kidney) are the WINDOW.
+                        // The AUTHORITATIVE test is the aura's "removed by any
+                        // damage" interrupt flag (same one the ability book uses
+                        // for breaksOnDamage) — the mechanic whitelist alone
+                        // MISSED Gouge (MECHANIC_INCAPACITATE), so a bot swung
+                        // through its own Gouge and broke it in ~0.9s (drill
+                        // fight-4-...71052 t=615 Gouge -> t=631 auto-attack).
+                        // The flag catches every breakable CC and never a real
+                        // stun; the mechanic list stays as a belt-and-braces OR.
                         uint32 const mech = effect->GetSpellInfo()->Mechanic;
-                        if (mech == MECHANIC_FEAR || mech == MECHANIC_KNOCKOUT
+                        if ((effect->GetSpellInfo()->AuraInterruptFlags & AURA_INTERRUPT_FLAG_TAKE_DAMAGE)
+                            || mech == MECHANIC_FEAR || mech == MECHANIC_KNOCKOUT
                             || mech == MECHANIC_POLYMORPH || mech == MECHANIC_SAPPED
                             || mech == MECHANIC_DISORIENTED || mech == MECHANIC_HORROR)
                             track.ccdBreakable = true;
@@ -205,7 +242,19 @@ void Perception::Refresh(Map* map, Roster const& /*roster*/)
                 bool const isCloser = spec.HasRole(ROLE_CLOSER);
                 bool const isKick = spec.HasRole(ROLE_INTERRUPT);
                 bool const isAnswer = spec.HasRole(ROLE_ANSWER);
-                if (!isCloser && !isKick && !isAnswer)
+                // Stage A (A1): the survival-side clock — the same scan, one
+                // role mask wider, so enemy defensives are no longer invisible
+                // to the kill-vs-control decision (ttk-mitigation-and-control).
+                bool const isDefense = spec.HasRole(ROLE_SURVIVAL);
+                // Lock-then-burst (Mike): a foe that can heal will heal our
+                // damage back — so raw burst on a FREE healer is transient and
+                // the kill-value discounts it, while a stun/silence that stops
+                // the healing makes the same damage stick. Tag the capability
+                // here (any heal-kind ability in its book); the engine reads
+                // canHeal + "is it locked?" to price the discount.
+                if (spec.HasKind(EffectKind::Heal))
+                    track.canHeal = true;
+                if (!isCloser && !isKick && !isAnswer && !isDefense)
                     continue;
 
                 float readySec = player->HasSpellCooldown(spec.spellId)
@@ -232,6 +281,11 @@ void Perception::Refresh(Map* map, Roster const& /*roster*/)
                 // "his answer is down for N more seconds".
                 if (isAnswer)
                     track.answerReadyInSec = std::min(track.answerReadyInSec, readySec);
+                // Stage A (A1): survival buttons feed the mitigation clock —
+                // "his next big defensive lands in N sec", the input the
+                // commit-vs-control fork races against the kill clock.
+                if (isDefense)
+                    track.defenseReadyInSec = std::min(track.defenseReadyInSec, readySec);
             }
             track.closerReady = track.closerReadyInSec <= 0.0f;
         }
@@ -250,6 +304,44 @@ void Perception::Refresh(Map* map, Roster const& /*roster*/)
             track.answerReadyInSec = std::min(track.answerReadyInSec, trinketSec);
             track.hasItemBreak = true;
         }
+
+        // Stage A (A2): the STANDING mitigation live on this unit — read off
+        // its auras exactly as the self-side does (B13/B18), now for every
+        // track so the eHP/TTK clock tells the truth on a shielded or
+        // defended foe. Three families:
+        //  - SCHOOL_ABSORB: a flat pool above the bar (PW:Shield, Ice Barrier).
+        //  - MOD_DAMAGE_PERCENT_TAKEN (reductions only): combined
+        //    multiplicatively, the core's own stacking (Pain Suppression,
+        //    Shield Wall, Barkskin).
+        //  - SCHOOL_IMMUNITY covering ALL schools: a broad damage immunity
+        //    (Ice Block, Divine Shield). A magic-only immunity (Cloak of
+        //    Shadows) is deliberately NOT broad, so it never reads as immune
+        //    to a physical attacker — the per-school split vs the observer's
+        //    damage school is a documented v1 simplification (B4's job).
+        for (AuraEffect const* eff : player->GetAuraEffectsByType(SPELL_AURA_SCHOOL_ABSORB))
+        {
+            track.defAbsorb += float(std::max(0, eff->GetAmount()));
+            track.shieldExpirySec =
+                std::max(track.shieldExpirySec, float(eff->GetBase()->GetDuration()) / float(IN_MILLISECONDS));
+        }
+
+        float drMult = 1.0f;
+        for (AuraEffect const* eff : player->GetAuraEffectsByType(SPELL_AURA_MOD_DAMAGE_PERCENT_TAKEN))
+            if (eff->GetAmount() < 0)
+                drMult *= 1.0f + float(eff->GetAmount()) / 100.0f;
+        track.defDrPct = std::clamp(1.0f - drMult, 0.0f, 1.0f);
+
+        for (AuraEffect const* eff : player->GetAuraEffectsByType(SPELL_AURA_SCHOOL_IMMUNITY))
+            if ((uint32(eff->GetMiscValue()) & SPELL_SCHOOL_MASK_ALL) == SPELL_SCHOOL_MASK_ALL)
+                track.defImmuneSec =
+                    std::max(track.defImmuneSec, float(eff->GetBase()->GetDuration()) / float(IN_MILLISECONDS));
+
+        // The re-shield lockout: Weakened Soul (6788) is PW:Shield's recast
+        // gate — while it runs the priest cannot re-bubble. Read straight off
+        // the debuff so B4 can tell a burnable shield (breakable inside this
+        // clock) from a sticky one (outlives it → free re-buffer).
+        if (Aura const* ws = player->GetAura(SPELL_WEAKENED_SOUL))
+            track.reshieldLockSec = float(ws->GetDuration()) / float(IN_MILLISECONDS);
 
         // The death clock: net health-loss rate across TTD_WINDOW_MS. Short
         // enough to react inside one fear's worth of time, long enough that

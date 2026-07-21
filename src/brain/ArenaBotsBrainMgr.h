@@ -20,6 +20,7 @@
 
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 class Battleground;
@@ -48,7 +49,8 @@ public:
 
     // Drill → lifecycle handshake: the drill knows the created arena and both
     // rosters; the match brain takes over when the gates open (OnArenaStart).
-    void RegisterPendingDrill(uint32 instanceId, std::vector<ObjectGuid> runners, std::vector<ObjectGuid> chasers);
+    void RegisterPendingDrill(uint32 instanceId, std::vector<ObjectGuid> runners, std::vector<ObjectGuid> chasers,
+        float aggression = 0.0f, bool mutualKill = false);
 
     // Match lifecycle handoff: suspend playerbots AI + adopt when each bot
     // ARRIVES in the holding area (OnBattlegroundAddPlayer) into a standing
@@ -71,8 +73,10 @@ public:
 private:
     struct PendingMatch
     {
-        std::vector<ObjectGuid> runners;    // the "with" side — Objective::HIDE
+        std::vector<ObjectGuid> runners;    // the "with" side — Objective::HIDE (KILL if mutualKill)
         std::vector<ObjectGuid> chasers;    // the enemy side — Objective::KILL
+        float aggression = 0.0f;            // baseline temperament seeded on both sides at gate-open
+        bool mutualKill = false;            // symmetric "both committed" duel: both sides KILL, each focusing the other
     };
 
     // Suspend playerbots + adopt one arriving bot into `objective` (HOLD at
@@ -80,14 +84,31 @@ private:
     // adopted bot just reassigns the directive. Returns false if the bot is
     // not yet on the arena map (caller falls back to the gate pass).
     bool AdoptOne(ArenaBrain* brain, Battleground* bg, ObjectGuid guid,
-        Objective objective, ObjectGuid focus, ChaseStyle style);
+        Objective objective, ObjectGuid focus, ChaseStyle style, float aggression = 0.0f);
+
+    // Actual match-brain teardown: release + freeze the roster, close the log,
+    // erase the brain. Idempotent (a missing instance is a no-op) so a deferred
+    // purge and a later destroy hook can both target the same instance safely.
+    void RetireBrain(uint32 instanceId);
+
+    // Complete any teardown deferred out of a re-entrant OnArenaEnd. Called at
+    // the top of Update, where no brain's Update is on the stack.
+    void PurgeRetiring();
 
     bool _enabled = true;
+    // True only while iterating the brains in Update(). OnArenaEnd consults it:
+    // a match that ends from inside a brain's own tick must not free that brain
+    // (or its roster) synchronously — it is deferred via _retiring instead.
+    bool _inBrainUpdate = false;
     uint32 _tickMs = 100;
     std::unique_ptr<ArenaBrain> _drillBrain;
     std::unordered_map<uint32 /*bg instance id*/, std::unique_ptr<ArenaBrain>> _brains;
     std::unordered_map<uint32 /*bg instance id*/, PendingMatch> _pending;
     std::unordered_map<uint32 /*bg instance id*/, uint32 /*BattlegroundTypeId*/> _matchTypes;
+
+    // Instances whose OnArenaEnd fired re-entrantly (bot finisher landed mid
+    // brain tick); RetireBrain runs for each on the next safe Update.
+    std::unordered_set<uint32 /*bg instance id*/> _retiring;
 
     // Bots of an ended drill match, frozen (playerbots AI still suspended)
     // through the WAIT_LEAVE score screen. Keyed to the instance so a
