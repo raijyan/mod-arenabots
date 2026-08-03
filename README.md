@@ -1,5 +1,29 @@
 # mod-arenabots — ArenaBrain
 
+> ### ⚠️ Extremely early testing prototype
+>
+> This is a research prototype, not a release. It is published so the work is
+> visible and so drill logs can be shared — **not** because it is ready to run
+> on anything you care about. Expect it to be broken.
+>
+> - Nothing here is stable: file layout, config keys, commands, and the
+>   decision-engine vocabulary all still change between sessions.
+> - It has only ever been exercised in a **sealed private drill arena** on a
+>   local dev realm, with hand-picked bots at hand-picked levels. It has never
+>   been run on a live realm, with players, or at any kind of scale.
+> - Whole classes are unimplemented; the five that exist (rogue, priest,
+>   warrior, hunter, paladin) each ship with a documented list of the things
+>   the engine still gets wrong — see `docs/*-kit-engine-gaps.md`.
+> - There are no tests beyond a couple of ad-hoc replay/scoring scripts, no
+>   upgrade path, no support, and no promise that any given commit compiles
+>   against your core.
+> - Crashes are expected and are how most bugs have been found so far.
+>
+> If you want working arena bots today, use
+> [mod-playerbots](https://github.com/liyunfan1223/mod-playerbots). This module
+> exists to find out whether a *centrally planned* team can play the pillar
+> game properly, and that question is still open.
+
 Gladiator-grade arena bots for AzerothCore 3.3.5a (playerbots fork): a central
 **team master AI** that plays an asymmetric line-of-sight / cover game —
 healers hug cover and peek to heal, DPS pincer, everyone trades cooldowns
@@ -21,12 +45,34 @@ reference: it keeps owning bot spawning and sessions, but its AI is switched
 there is no arbitration boundary to police. Nothing above the hook layer is
 reused — no strategies, no trigger/action system, no shared casting.
 
-## Status: build-order gate 1 — the AUTHORITY TEST
+## Where it actually is
 
-Nothing else gets built until this passes (design §5): one bot traces a
-**clean circle** via re-issued `MovePoint` while an enemy attacks it, with the
-brain as sole MotionMaster writer. Stutter / park / snap-back = arbitration
-bug, and no geometry work is permitted until the circle is clean.
+Roughly: a bot can be driven, can see, and can decide — badly, and only in a
+drill.
+
+- **Movement authority** (gate 1) — passed. The brain is sole MotionMaster
+  writer; deviations are counted, and the count stays 0.
+- **Perception** — line-of-sight / cover sampling, a visible-view layer that
+  refuses to let a bot react to something it cannot see, and an observed-only
+  enemy cooldown ledger.
+- **Casting** — a decision engine that scores candidate casts from
+  class-neutral terms (control, damage, denial, utility, resource) over
+  per-class ability declarations. Five kits exist: rogue, priest, warrior,
+  hunter, paladin.
+- **Movement, phase 2** — an EQS-style position scorer for approach / hold /
+  guard. In progress, and the current source of most breakage.
+- **Team play** — focus target, DR-aware CC assignment, interrupt tokens. The
+  layer above it (a director owning phase and assignments) is designed, not
+  built.
+
+Everything is validated the same way: run a drill, read the fight log, fix
+what the log shows. There is no other bench.
+
+### Gate 1 — the authority test
+
+One bot traces a **clean circle** via re-issued `MovePoint` while an enemy
+attacks it. Stutter / park / snap-back = arbitration bug. Still the first
+thing to run when movement looks wrong:
 
 ```
 .arenabots enable            # target a bot (or .arenabots enable <name>)
@@ -88,10 +134,13 @@ and nothing above it. The brain itself has no playerbots dependency.
 
 ## Docs
 
-- `docs/handoff-hide-nearest.md` — **START HERE next session**: the hide-nearest concept-proof handoff
-- `docs/module-structure.md` — the source tree map: pipeline, structural rules, gate table
+- `docs/module-structure.md` — **START HERE**: the source tree map — pipeline, structural rules, gate table
 - `docs/arenabrain-design.md` — design, post-mortem, build order (canonical)
 - `docs/cat-and-mouse-concept-demo.html` — reference sim (open in a browser)
-- `docs/wotlk-*-gladiator-guide.md` — class source material for priority lists
+- `docs/*-kit-engine-gaps.md` — per class, the open list of what the engine still gets wrong
+- `docs/*-design.md` — in-flight designs: perception/opening movement, positioning
+  and aggression, facing, TTK mitigation and control
+- `docs/handoff-hide-nearest.md`, `docs/handover-next-session.md` — session handoffs
 - `docs/arena-*.md` — game sense, stratagems, team coordination, class pass
-- `tools/flee_score.py` — positional scoring harness from the previous drills
+- `docs/class-guides/` — class source material for priority lists
+- `tools/` — replay/scoring harnesses (`flee_score.py`, `regression_hide_nearest.py`)
